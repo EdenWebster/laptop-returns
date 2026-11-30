@@ -694,14 +694,33 @@ function getPaddle(onProgress) {
   })().catch(e => { paddleLoading = null; throw e; });
 }
 
-/* Read one line of text from a canvas. */
+/* Shrink in halving steps. One big jump turns fine textures (a screen's pixel grid, brushed
+   aluminium) into interference patterns over the letters; halving averages them away. */
+function shrinkTo(src, targetH) {
+  let cur = src;
+  while (cur.height / 2 >= targetH) {
+    const n = document.createElement('canvas');
+    n.width = Math.max(1, Math.round(cur.width / 2)); n.height = Math.max(1, Math.round(cur.height / 2));
+    const x = n.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(cur, 0, 0, n.width, n.height);
+    cur = n;
+  }
+  return cur;
+}
+function copyCanvas(c) { const n = document.createElement('canvas'); n.width = c.width; n.height = c.height; n.getContext('2d').drawImage(c, 0, 0); return n; }
+
+/* Read one line of text from a canvas (the raw camera crop, not contrast-boosted). */
 async function readLine(canvas) {
   const { session, dict } = await getPaddle();
-  const H = 48, W = Math.min(960, Math.max(16, Math.round(canvas.width * H / canvas.height)));
+  const src = shrinkTo(canvas, 48);
+  const H = 48, W = Math.min(960, Math.max(16, Math.round(src.width * H / src.height)));
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const x = c.getContext('2d', { willReadFrequently: true });
-  x.drawImage(canvas, 0, 0, W, H);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(src, 0, 0, W, H);
+  enhance(c); // contrast boost after shrinking, so it doesn't amplify texture
   const d = x.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
   for (let i = 0; i < n; i++) { f[i] = d[i * 4] / 127.5 - 1; f[n + i] = d[i * 4 + 1] / 127.5 - 1; f[2 * n + i] = d[i * 4 + 2] / 127.5 - 1; }
   const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, W]) });
@@ -716,9 +735,9 @@ async function readLine(canvas) {
   return s;
 }
 
-/* Split a crop into separate text lines (the recogniser reads one line at a time),
-   using the amount of dark "ink" in each pixel row. */
-function splitLines(c) {
+/* Find the separate text lines in a crop (the recogniser reads one line at a time),
+   using the amount of "ink" in each pixel row. Returns rectangles as fractions of the crop. */
+function findLines(c) {
   const w = c.width, h = c.height;
   const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
   const g = new Uint8Array(w * h), hist = new Uint32Array(256);
@@ -748,26 +767,29 @@ function splitLines(c) {
       start = -1;
     }
   }
-  const lines = bands.filter(b => b.y1 - b.y0 >= Math.max(6, h * 0.08)).slice(0, 4).map(b => {
+  return bands.filter(b => b.y1 - b.y0 >= Math.max(4, h * 0.08)).slice(0, 4).map(b => {
     const bh = b.y1 - b.y0, pad = Math.round(bh * 0.35);
     const y0 = Math.max(0, b.y0 - pad), y1 = Math.min(h, b.y1 + pad);
     let x0 = w, x1 = 0;
     for (let y = b.y0; y < b.y1; y++) for (let xx = 0; xx < w; xx++) if (ink(y * w + xx)) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; }
     x0 = Math.max(0, x0 - bh); x1 = Math.min(w, x1 + bh);
     if (x1 <= x0) { x0 = 0; x1 = w; }
-    const lc = document.createElement('canvas');
-    lc.width = x1 - x0; lc.height = y1 - y0;
-    lc.getContext('2d').drawImage(c, x0, y0, lc.width, lc.height, 0, 0, lc.width, lc.height);
-    return lc;
+    return { x: x0 / w, y: y0 / h, w: (x1 - x0) / w, h: (y1 - y0) / h };
   });
-  return lines.length ? lines : [c];
 }
 
-async function readText(canvas) {
+async function readText(raw) {
+  // Find lines on a smoothed, contrast-boosted copy, then read each line from the raw crop.
+  const lines = findLines(enhance(copyCanvas(shrinkTo(raw, 120))));
   const out = [];
-  for (const line of splitLines(canvas)) out.push(await readLine(line));
-  // If line splitting found nothing useful, try the whole crop as one line.
-  if (!out.some(t => /\d/.test(t))) out.push(await readLine(canvas));
+  for (const L of lines) {
+    const lc = document.createElement('canvas');
+    lc.width = Math.max(1, Math.round(L.w * raw.width)); lc.height = Math.max(1, Math.round(L.h * raw.height));
+    lc.getContext('2d').drawImage(raw, L.x * raw.width, L.y * raw.height, lc.width, lc.height, 0, 0, lc.width, lc.height);
+    out.push(await readLine(lc));
+  }
+  // If line finding found nothing useful, read the whole crop as one line.
+  if (!out.some(t => /\d/.test(t))) out.push(await readLine(raw));
   return out.join('\n');
 }
 
@@ -787,7 +809,7 @@ function serialCandidates(text) {
     tok = tok.replace(/^.*[a-z]/, ''); // drop a word glued to the front: "Serial", "iral", "SerialNo"
     tok = tok.replace(/^(SERIALNUMBER|SERIALNO|SERIAL|SN|NO)(?=[A-Z0-9]{10,12}$)/, '');
     tok = tok.replace(/O/g, '0').replace(/I/g, '1');
-    if (tok.length < 8 || tok.length > 14 || !/\d/.test(tok)) continue;
+    if (tok.length < 10 || tok.length > 12 || !/\d/.test(tok)) continue; // Apple serials are 10-12 characters
     if (!found.includes(tok)) found.push(tok);
   }
   const score = s => (s.length === 12 || s.length === 10 ? 4 : 0) + (/[A-Z]/.test(s) ? 2 : 0) + (/^[A-Z]/.test(s) ? 1 : 0);
@@ -951,7 +973,8 @@ function thumb(c) {
   const t = document.createElement('canvas');
   t.width = w; t.height = h;
   const x = t.getContext('2d', { willReadFrequently: true });
-  x.drawImage(c, 0, 0, w, h);
+  x.drawImage(shrinkTo(c, h), 0, 0, w, h);
+  enhance(t);
   const d = x.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
   for (let i = 0; i < g.length; i++) g[i] = d[i * 4];
   return g;
@@ -1084,7 +1107,7 @@ async function openScanner(mode = 'serial') {
     const x = c.getContext('2d', { willReadFrequently: true });
     x.imageSmoothingQuality = 'high';
     x.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
-    return enhance(c);
+    return c; // raw crop; reading handles smoothing and contrast
   }
 
   async function loop() {
