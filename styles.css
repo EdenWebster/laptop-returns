@@ -322,9 +322,19 @@ button.row:active, a.row:active { background: var(--card-hi); }
 /* ---------- Signature ---------- */
 .agreement { margin: 0; font-size: .824rem; color: var(--label2); line-height: 1.45; }
 .sig-preview { width: 100%; height: 96px; background: #fff; border-radius: 8px; object-fit: contain; display: block; }
-.sig-pad { position: relative; height: 230px; background: #fff; border-radius: 12px; margin: 12px 0 4px; border: .5px solid var(--sep); }
+.sig-pad { position: relative; height: min(230px, 52vh); background: #fff; border-radius: 12px; margin: 12px 0 4px; border: .5px solid var(--sep); }
 .sig-pad canvas { width: 100%; height: 100%; display: block; touch-action: none; border-radius: 12px; }
 .sig-line { position: absolute; left: 20px; right: 20px; bottom: 46px; border-top: 1px solid #C7C7CC; padding-top: 5px; font-size: .706rem; color: #6C6C70; pointer-events: none; }
+
+/* Phone in landscape: agreement on the left, a tall signature pad on the right, no scrolling */
+@media (max-height: 500px) and (orientation: landscape) {
+  .sig-sheet { padding-bottom: 8px; }
+  .sig-sheet .sheet-head { min-height: 44px; margin-bottom: 0; }
+  .sig-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr); gap: 16px; align-items: start; }
+  .sig-wrap .agreement { margin: 12px 0 0; font-size: .76rem; line-height: 1.4; max-height: calc(100vh - 90px); overflow: auto; }
+  .sig-wrap .sig-pad { height: calc(100vh - 120px - env(safe-area-inset-bottom)); margin-top: 8px; }
+  .sig-wrap .link[data-clear] { min-height: 36px; }
+}
 
 /* ---------- Bottom toolbar ---------- */
 .toolbar {

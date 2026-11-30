@@ -657,38 +657,73 @@ function openPhoto(id) {
 /* ---------- Signature ---------- */
 function openSignature() {
   const r = current;
-  const d = sheet(`<div class="sheet-body">
+  const d = sheet(`<div class="sheet-body sig-sheet">
     <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>Student Signature</h2><button class="link strong" data-save>Done</button></div>
-    <p class="agreement">${AGREEMENT}</p>
-    <div class="sig-pad"><canvas role="img" aria-label="Signature pad. Sign with your finger."></canvas><span class="sig-line">Sign above the line</span></div>
-    <button class="link" data-clear>Clear</button>
+    <div class="sig-wrap">
+      <p class="agreement">${AGREEMENT}</p>
+      <div class="sig-col">
+        <div class="sig-pad"><canvas role="img" aria-label="Signature pad. Sign with your finger."></canvas><span class="sig-line">Sign above the line</span></div>
+        <button class="link" data-clear>Clear</button>
+      </div>
+    </div>
   </div>`);
   const c = $('canvas', d), ctx = c.getContext('2d');
-  let drawing = false, drawn = false, last = null;
-  const setup = () => {
+  // The signature is kept as strokes (lists of points), so it can be redrawn whenever the pad
+  // changes size, e.g. when the phone is turned to landscape, and stay under your finger.
+  let drawing = false, strokes = [], padW = 0, padH = 0;
+  const paint = () => {
     const rect = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    if (!rect.width || !rect.height) return;
+    padW = rect.width; padH = rect.height;
     c.width = Math.round(rect.width * dpr); c.height = Math.round(rect.height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, rect.width, rect.height);
     ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 2.6; ctx.strokeStyle = '#111';
-    drawn = false;
+    for (const st of strokes) {
+      // Points are stored relative to the pad's centre, so the signature stays centred.
+      ctx.beginPath();
+      st.forEach((q, i) => { const x = q.x + padW / 2, y = q.y + padH / 2; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      if (st.length === 1) ctx.lineTo(st[0].x + padW / 2 + 0.1, st[0].y + padH / 2);
+      ctx.stroke();
+    }
   };
-  requestAnimationFrame(setup);
-  const pt = e => { const b = c.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
-  c.addEventListener('pointerdown', e => { drawing = true; last = pt(e); c.setPointerCapture(e.pointerId); e.preventDefault(); });
+  const repaintIfResized = () => {
+    const rect = c.getBoundingClientRect();
+    if (Math.abs(rect.width - padW) > 0.5 || Math.abs(rect.height - padH) > 0.5) paint();
+  };
+  requestAnimationFrame(paint);
+  setTimeout(repaintIfResized, 60);
+  // Watch for the pad changing size (turning the phone), with rotate/resize events as a backup.
+  const ro = new ResizeObserver(repaintIfResized);
+  ro.observe(c);
+  const onTurn = () => setTimeout(repaintIfResized, 120);
+  window.addEventListener('resize', onTurn);
+  window.addEventListener('orientationchange', onTurn);
+  d.addEventListener('close', () => { ro.disconnect(); window.removeEventListener('resize', onTurn); window.removeEventListener('orientationchange', onTurn); });
+  // A stroke can't start on a stale surface: check the size first.
+  c.addEventListener('pointerdown', repaintIfResized, true);
+  const pt = e => { const b = c.getBoundingClientRect(); return { x: e.clientX - b.left - b.width / 2, y: e.clientY - b.top - b.height / 2 }; };
+  c.addEventListener('pointerdown', e => {
+    drawing = true; e.preventDefault();
+    strokes.push([pt(e)]);
+    try { c.setPointerCapture(e.pointerId); } catch { /* keep drawing even if capture isn't allowed */ }
+  });
   c.addEventListener('pointermove', e => {
     if (!drawing) return;
-    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    ctx.beginPath(); ctx.moveTo(last.x, last.y);
-    for (const ev of evs.length ? evs : [e]) { const p = pt(ev); ctx.lineTo(p.x, p.y); last = p; }
-    ctx.stroke(); drawn = true;
+    const st = strokes[strokes.length - 1], evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    const b = c.getBoundingClientRect();
+    ctx.beginPath();
+    const prev = st[st.length - 1];
+    ctx.moveTo(prev.x + b.width / 2, prev.y + b.height / 2);
+    for (const ev of evs.length ? evs : [e]) { const q = pt(ev); st.push(q); ctx.lineTo(q.x + b.width / 2, q.y + b.height / 2); }
+    ctx.stroke();
   });
   const end = () => { drawing = false; };
   c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
-  $('[data-clear]', d).onclick = setup;
+  $('[data-clear]', d).onclick = () => { strokes = []; paint(); };
   $('[data-cancel]', d).onclick = () => d.close();
   $('[data-save]', d).onclick = async () => {
-    if (drawn) {
+    if (strokes.length) {
       r.signature = c.toDataURL('image/png');
       r.signedAt = new Date().toISOString();
       if (current === r) { await saveNow(); renderReport(); }
