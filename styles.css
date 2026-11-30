@@ -177,27 +177,21 @@ button.row:active, a.row:active { background: var(--card-hi); }
 .sec-head.is-done .sec-done { background: var(--good); color: #fff; }
 .sec-count, .sec-optional { font-size: .765rem; font-weight: 500; color: var(--label3); background: var(--fill); border-radius: 8px; padding: 2px 8px; }
 
-/* ---------- Summary card (the "asset tag") ---------- */
-.tag-card {
-  margin-top: 12px; padding: 16px 16px 14px; border-radius: 16px;
-  background: var(--tag-bg); border: .5px solid var(--tag-edge); box-shadow: var(--shadow);
+/* ---------- Return header: name, numbers, key facts, progress ---------- */
+.tag-card { margin: 16px 4px 4px; }
+.tag-name { font-size: 1.65rem; font-weight: 700; letter-spacing: -.015em; line-height: 1.15; overflow-wrap: anywhere; }
+.tag-ids { margin-top: 4px; color: var(--label2); font-size: .94rem; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+.tag-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; color: var(--label3); font-size: .88rem; }
+.tag-facts > span { display: inline-flex; align-items: center; gap: 6px; }
+.tag-facts .sep { opacity: .7; }
+.tag-progress {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 14px; padding: 4px 0;
+  border: 0; background: none; color: var(--label3); font-size: .82rem; text-align: left; cursor: pointer;
 }
-.tag-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.tag-date { font-size: .765rem; color: var(--label3); }
-.tag-name { font-size: 1.4rem; font-weight: 700; margin: 10px 0 4px; letter-spacing: -.01em; line-height: 1.15; overflow-wrap: anywhere; }
-.tag-ids { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--label2); font-size: .88rem; }
-.tag-ids .sep { width: 4px; height: 4px; border-radius: 2px; background: var(--label3); opacity: .6; }
-.tag-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0 12px; padding-top: 12px; border-top: .5px solid var(--sep); }
-.tag-stats > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.stat-label { font-size: .706rem; color: var(--label3); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
-.stat-value { font-weight: 600; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .94rem; }
-.progress { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
-.progress span { display: block; height: 100%; background: var(--accent-bg); border-radius: 3px; transition: width .35s ease; }
-.progress-label {
-  display: block; margin: 8px 0 0; padding: 4px 0; border: 0; background: none; cursor: pointer; text-align: left;
-  font-size: .82rem; color: var(--label3);
-}
-button.progress-label strong { color: var(--accent); font-weight: 600; }
+.tag-progress > span:first-child { white-space: nowrap; }
+.tag-progress .progress { flex: 1; height: 4px; }
+.progress { border-radius: 2px; background: var(--fill); overflow: hidden; }
+.progress span { display: block; height: 100%; background: var(--accent-bg); border-radius: 2px; transition: width .35s ease; }
 
 /* Status pills and condition dots */
 .pill { display: inline-flex; align-items: center; gap: 5px; font-size: .706rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; padding: 4px 9px; border-radius: 20px; white-space: nowrap; }

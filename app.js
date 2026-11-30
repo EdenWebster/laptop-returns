@@ -253,21 +253,22 @@ const moneyField = (label, f, val, id) =>
    <input id="${id}" data-f="${f}" value="${esc(val)}" inputmode="decimal" placeholder="0.00" autocomplete="off" class="mono"></label>`;
 
 function tagHTML(r) {
-  const st = steps(r), done = st.filter(s => s.done).length, next = st.find(s => !s.done);
+  const st = steps(r), done = st.filter(x => x.done).length, next = st.find(x => !x.done);
   const t = totals(r);
-  const pill = r.exportedAt ? '<span class="pill pill-ok">Exported</span>'
-    : next ? '<span class="pill pill-draft">In progress</span>' : '<span class="pill pill-ready">Ready to export</span>';
-  return `<div class="tag-top">${pill}<span class="tag-date">${esc(fmtLong(r.createdAt))}</span></div>
-    <div class="tag-name">${esc(r.studentName || 'New return')}</div>
-    <div class="tag-ids mono"><span>${esc(assetId(r) || 'A000 ––––')}</span><span class="sep" aria-hidden="true"></span><span>${esc(r.serial || 'Serial –')}</span></div>
-    <div class="tag-stats">
-      <div><span class="stat-label">Condition</span><span class="stat-value"><i class="dot cond-${condClass(r)}" aria-hidden="true"></i>${esc(CONDITION[r.condition] || 'Not set')}</span></div>
-      <div><span class="stat-label">Final cost</span><span class="stat-value mono">${t.manual || t.anything ? money(t.final) : '—'}</span></div>
-      <div><span class="stat-label">Loan</span><span class="stat-value mono">${r.loan ? esc(r.loanAsset ? 'A000' + r.loanAsset : 'Yes') : 'None'}</span></div>
-    </div>
-    <div class="progress" role="progressbar" aria-label="Form progress" aria-valuemin="0" aria-valuemax="${st.length}" aria-valuenow="${done}"><span style="width:${(done / st.length) * 100}%"></span></div>
-    ${next ? `<button type="button" class="progress-label" data-act="next-step" data-step-target="${next.key}">${done} of ${st.length} done · Next: <strong>${next.label}</strong></button>`
-      : `<div class="progress-label">All ${st.length} steps done</div>`}`;
+  const facts = [
+    `<span><i class="dot cond-${condClass(r)}" aria-hidden="true"></i>${esc(CONDITION[r.condition] || 'Condition not set')}</span>`,
+    t.manual || t.anything ? `<span>${money(t.final)}</span>` : '',
+    r.loan ? `<span>Loan ${esc(r.loanAsset ? 'A000' + r.loanAsset : 'given')}</span>` : '',
+  ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
+  const status = r.exportedAt ? `Exported ${fmtDate(r.exportedAt)}` : next ? `${done} of ${st.length} done` : 'Ready to export';
+  const bar = `<span class="progress" role="progressbar" aria-label="Form progress" aria-valuemin="0" aria-valuemax="${st.length}" aria-valuenow="${done}"><span style="width:${(done / st.length) * 100}%"></span></span>`;
+  const progress = next && !r.exportedAt
+    ? `<button type="button" class="tag-progress" data-act="next-step" data-step-target="${next.key}" aria-label="${done} of ${st.length} done. Go to ${next.label}"><span>${status}</span>${bar}</button>`
+    : `<div class="tag-progress"><span>${status}</span>${bar}</div>`;
+  return `<div class="tag-name">${esc(r.studentName || 'New return')}</div>
+    <div class="tag-ids">${esc([assetId(r), r.serial].filter(Boolean).join(' · ') || 'No asset or serial number yet')}</div>
+    <div class="tag-facts">${facts}</div>
+    ${progress}`;
 }
 
 function updateTag() {
