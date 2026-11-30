@@ -374,7 +374,36 @@ dialog.scanner::backdrop { background: #000; }
   box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .58);
 }
 .scan-box.asset { aspect-ratio: 2.6 / 1; }
-.scan-box .c { position: absolute; width: 26px; height: 26px; border: 3.5px solid #fff; }
+.scan-box { --corner: #fff; }
+.scan-box[data-state="still"] { --corner: #FFD60A; }
+.scan-box[data-state="reading"], .scan-box[data-state="confirm"] { --corner: #4BA3FF; }
+.scan-box[data-state="unclear"] { --corner: #FF9F0A; }
+.scan-box[data-state="found"] { --corner: #30D158; }
+.scan-box .c { position: absolute; width: 26px; height: 26px; border: 3.5px solid var(--corner); transition: border-color .2s; }
+.scan-box .scan-line { display: none; }
+.scan-box[data-state="reading"] .scan-line, .scan-box[data-state="confirm"] .scan-line { display: block; }
+.scan-box[data-state="found"] { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .58), inset 0 0 0 2px rgba(48, 209, 88, .55); }
+
+/* Status pill above the guide box */
+.scan-state {
+  position: absolute; left: 50%; bottom: calc(100% + 14px); transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+  padding: 8px 14px 8px 11px; border-radius: 20px; font-size: .88rem; font-weight: 600;
+  background: rgba(28, 28, 30, .78); color: #fff; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  transition: background .2s, color .2s;
+}
+.scan-state-icon { display: grid; place-items: center; width: 18px; height: 18px; }
+.scan-state-icon svg { width: 18px; height: 18px; }
+.scan-box[data-state="still"] .scan-state { background: #FFD60A; color: #000; }
+.scan-box[data-state="reading"] .scan-state, .scan-box[data-state="confirm"] .scan-state { background: #0A84FF; color: #fff; }
+.scan-box[data-state="unclear"] .scan-state { background: #FF9F0A; color: #000; }
+.scan-box[data-state="found"] .scan-state { background: #30D158; color: #000; }
+.spin { width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid rgba(255,255,255,.35); border-top-color: #fff; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.still-dot { width: 10px; height: 10px; border-radius: 50%; background: #000; animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(.55); opacity: .5; } }
+.found-check { width: 30px; height: 30px; border-radius: 15px; flex: none; display: grid; place-items: center; background: #30D158; color: #fff; }
+.found-check svg { width: 17px; height: 17px; }
 .scan-box .tl { top: -2px; left: -2px; border-right: 0; border-bottom: 0; border-top-left-radius: 12px; }
 .scan-box .tr { top: -2px; right: -2px; border-left: 0; border-bottom: 0; border-top-right-radius: 12px; }
 .scan-box .bl { bottom: -2px; left: -2px; border-right: 0; border-top: 0; border-bottom-left-radius: 12px; }
@@ -448,6 +477,8 @@ dialog.scanner::backdrop { background: #000; }
 @media (prefers-reduced-motion: reduce) {
   dialog.sheet[open] { animation: none; }
   .scan-line { animation: none; top: 50%; }
+  .spin { animation-duration: 2.4s; }
+  .still-dot { animation: none; }
   .switch, .switch::after, .progress span, .scan-stage video, .sec-done { transition: none; }
   .tile:active, .cond-card:active { transform: none; }
 }

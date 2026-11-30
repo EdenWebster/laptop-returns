@@ -776,7 +776,13 @@ async function readText(canvas) {
    Anything with lowercase letters is a word ("Serial", "No.", or a fragment like "iral"). */
 function serialCandidates(text) {
   const found = [];
-  for (let tok of String(text).split(/[^A-Za-z0-9]+/)) {
+  // Labels also carry the model number ("Model A2338") and an EMC code ("EMC 3578"). Glued
+  // together they can look like a serial, so take them out first.
+  const t = String(text)
+    .replace(/model\s*(no\.?|number)?\s*:?\s*A\s?\d{4}/gi, ' ')
+    .replace(/EMC\s*:?\s*\d{3,4}/gi, ' ')
+    .replace(/\bA\d{4}\b/g, ' ');
+  for (let tok of t.split(/[^A-Za-z0-9]+/)) {
     if (!tok) continue;
     tok = tok.replace(/^.*[a-z]/, ''); // drop a word glued to the front: "Serial", "iral", "SerialNo"
     tok = tok.replace(/^(SERIALNUMBER|SERIALNO|SERIAL|SN|NO)(?=[A-Z0-9]{10,12}$)/, '');
@@ -919,6 +925,63 @@ function consensus(reads, current) {
 }
 
 /* ---------- Live camera scanner ---------- */
+/* Open the main back camera only. On iPhones with several lenses (e.g. 16 Pro), the default
+   camera is a "virtual" one that hops between the main and ultra-wide (macro) lenses as you
+   move closer, which makes the picture jump. Locking to "Back Camera" keeps it steady. */
+async function openBackCamera() {
+  const size = { width: { ideal: 3840 }, height: { ideal: 2160 } };
+  let s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, ...size } });
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const main = cams.find(d => /^back camera$/i.test(d.label.trim()))
+      || cams.find(d => /back|rear|environment/i.test(d.label) && !/ultra|tele|dual|triple|wide angle/i.test(d.label));
+    const cur = s.getVideoTracks()[0];
+    if (main && cur.getSettings().deviceId !== main.deviceId) {
+      cur.stop(); // iPhones only allow one camera open at a time
+      try { s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: main.deviceId }, ...size } }); }
+      catch { s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, ...size } }); }
+    }
+  } catch (e) { console.warn('Could not pick the main lens', e); }
+  return s;
+}
+
+/* Small greyscale copy of the guide box, used to tell if the phone is moving. */
+function thumb(c) {
+  const w = 160, h = Math.max(20, Math.round(160 * c.height / c.width));
+  const t = document.createElement('canvas');
+  t.width = w; t.height = h;
+  const x = t.getContext('2d', { willReadFrequently: true });
+  x.drawImage(c, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = d[i * 4];
+  return g;
+}
+/* How much the picture changed between two frames, compared with how much detail (text) there is.
+   Watching the text itself catches movement even on a plain aluminium background. */
+function motionBetween(a, b) {
+  if (!a || !b || a.length !== b.length) return 1;
+  let mean = 0;
+  for (let i = 0; i < a.length; i++) mean += a[i];
+  mean /= a.length;
+  let detail = 0, changed = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(a[i] - mean) > 50) detail++;
+    if (Math.abs(a[i] - b[i]) > 50) changed++;
+  }
+  return changed / Math.max(detail, a.length * 0.01);
+}
+
+const SPINNER = '<span class="spin" aria-hidden="true"></span>';
+const SCAN_STATES = {
+  loading: { icon: SPINNER, text: 'Getting ready…' },
+  search: { icon: ICON.scan, text: 'Point at the {label}' },
+  still: { icon: '<span class="still-dot" aria-hidden="true"></span>', text: 'Hold still' },
+  reading: { icon: SPINNER, text: 'Reading…' },
+  confirm: { icon: SPINNER, text: 'Checking…' },
+  unclear: { icon: ICON.alert, text: 'Can’t make it out' },
+  found: { icon: ICON.check, text: 'Got it' },
+};
+
 async function openScanner(mode = 'serial') {
   if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
     $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus();
@@ -929,7 +992,9 @@ async function openScanner(mode = 'serial') {
   const label = mode === 'asset' ? 'asset number' : 'serial number';
   const d = sheet(`
     <div class="scan-stage"><video playsinline muted autoplay></video></div>
-    <div class="scan-mask"><div class="scan-box${mode === 'asset' ? ' asset' : ''}"><i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i><i class="scan-line"></i></div></div>
+    <div class="scan-mask"><div class="scan-box${mode === 'asset' ? ' asset' : ''}" data-state="loading">
+      <div class="scan-state" role="status" aria-live="polite"><span class="scan-state-icon"></span><span class="scan-state-text"></span></div>
+      <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i><i class="scan-line"></i></div></div>
     <div class="scan-top">
       <button class="round-btn" data-close aria-label="Close scanner">${ICON.close}</button>
       <div class="scan-title">Scan ${label}</div>
@@ -937,47 +1002,70 @@ async function openScanner(mode = 'serial') {
     </div>
     <p class="scan-hint">${mode === 'asset'
       ? 'Fit the asset label inside the box.'
-      : 'Fit the serial number inside the box. Hold the phone about 15 cm away and use zoom. Getting too close makes it blurry.<br><span class="scan-hint-tip">Laptop turns on? Scan the serial from System Settings → General → About instead. It’s much easier to read.</span>'}</p>
+      : 'Fit the serial number inside the box. Hold about 15 cm away and use zoom. Too close and it blurs.<br><span class="scan-hint-tip">Laptop turns on? Scan it from System Settings → General → About instead.</span>'}</p>
     <div class="scan-bottom">
       <div class="zoom-row" role="radiogroup" aria-label="Zoom"></div>
-      <div class="scan-result" aria-live="polite"><span class="scan-status">Starting camera…</span></div>
+      <div class="scan-result"><span class="scan-status">Starting camera…</span></div>
       <div class="scan-actions">
         <button class="text-btn" data-type>${ICON.keyboard}<span>Type</span></button>
-        <button class="shutter" data-shoot aria-label="Capture and read"><span></span></button>
+        <button class="shutter" data-shoot aria-label="Read now"><span></span></button>
         <span></span>
       </div>
     </div>`, () => stop(), 'scanner');
 
   const video = $('video', d), stage = $('.scan-stage', d), box = $('.scan-box', d);
   const result = $('.scan-result', d), zoomRow = $('.zoom-row', d), torchBtn = $('[data-torch]', d);
+  const stateIcon = $('.scan-state-icon', d), stateText = $('.scan-state-text', d);
   let stream, track, running = true, frozen = false, digital = 1, busy = false;
-  let reads = [], best = null;
-  const seen = { clear: () => { reads = []; best = null; } };
-  const setStatus = (html) => { shown = ''; result.innerHTML = `<span class="scan-status">${html}</span>`; };
+  let reads = [], best = null, lastThumb = null, steadyFrames = 0, misses = 0, state = '', shown = '';
+  const resetReads = () => { reads = []; best = null; misses = 0; };
+
+  function setState(s) {
+    if (s === state) return;
+    state = s;
+    box.dataset.state = s;
+    stateIcon.innerHTML = SCAN_STATES[s].icon;
+    stateText.textContent = SCAN_STATES[s].text.replace('{label}', label);
+  }
+  let lastHint = null;
+  function setStatus(html) { shown = ''; lastHint = null; result.innerHTML = `<span class="scan-status">${html}</span>`; }
+  const hintFor = {
+    search: `Line up the ${label} inside the box.`,
+    still: 'Keep the phone steady for a moment.',
+    reading: '',
+    confirm: 'Almost there. Keep holding steady.',
+    unclear: 'Try moving back a little, changing the zoom, or tilting to cut the glare.',
+  };
+  function showHint(s) {
+    if (shown || hintFor[s] === undefined || lastHint === s) return;
+    setStatus(hintFor[s]);
+    lastHint = s;
+  }
 
   function stop() { running = false; stream?.getTracks().forEach(t => t.stop()); }
   $('[data-close]', d).onclick = () => d.close();
   $('[data-type]', d).onclick = () => { d.close(); setTimeout(() => $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus(), 50); };
 
-  let shown = '';
   function showFound(list, final) {
     if (!list.length) return;
     const [top, ...rest] = list;
     const key = (final ? 'F' : 'L') + top;
     if (key === shown) return; // same answer; don't redraw under the user's finger
-    if (shown.slice(1) !== top) navigator.vibrate?.(20);
+    if (shown.slice(1) !== top) navigator.vibrate?.(30);
     shown = key;
+    setState('found');
     result.innerHTML = `<div class="found">
-      <span class="found-label">${final ? 'Found' : 'Looks like'}</span>
+      <span class="found-check">${ICON.check}</span>
       <span class="found-value mono">${esc(displayFor(mode, top))}</span>
       <button class="btn btn-prominent found-use" data-use="${esc(top)}">Use</button></div>
       ${rest.length ? `<div class="found-alt">${rest.map(v => `<button class="chip" data-use="${esc(v)}">${esc(displayFor(mode, v))}</button>`).join('')}</div>` : ''}
-      ${final ? '<button class="text-link" data-retake>Scan again</button>' : ''}`;
+      <button class="text-link" data-retake>Not right? Scan again</button>`;
   }
+  function restart() { frozen = false; video.play(); resetReads(); shown = ''; state = ''; setState('search'); showHint('search'); }
   result.addEventListener('click', e => {
     const u = e.target.closest('[data-use]');
     if (u) { applyScan(r, mode, u.dataset.use); d.close(); return; }
-    if (e.target.closest('[data-retake]')) { frozen = false; video.play(); seen.clear(); setStatus('Looking for the ' + label + '…'); }
+    if (e.target.closest('[data-retake]')) restart();
   });
 
   // Crop the part of the video under the guide box, at full camera resolution.
@@ -1001,17 +1089,39 @@ async function openScanner(mode = 'serial') {
 
   async function loop() {
     if (!running) return;
+    let wait = 120;
     if (!frozen && !busy && video.readyState >= 2) {
       busy = true;
       try {
         const c = grab(1000);
         if (c) {
-          const list = candidatesFor(mode, await readText(c));
-          if (running && !frozen && list.length) {
-            reads.push(list[0]);
-            if (reads.length > 10) reads.shift();
-            best = consensus(reads, best);
-            if (best) showFound([best], false);
+          // 1. Is the phone moving? Skip reading until it settles, and say so.
+          const t = thumb(c), motion = motionBetween(t, lastThumb);
+          lastThumb = t;
+          steadyFrames = motion < 0.35 ? steadyFrames + 1 : 0;
+          if (steadyFrames < 3) {
+            if (state !== 'found') { setState('still'); showHint('still'); }
+          } else {
+            // 2. Steady: read the text in the box.
+            if (state !== 'found' && state !== 'confirm') { setState('reading'); showHint('reading'); }
+            const text = await readText(c);
+            const list = candidatesFor(mode, text);
+            if (running && !frozen) {
+              if (list.length) {
+                misses = 0;
+                reads.push(list[0]);
+                if (reads.length > 10) reads.shift();
+                best = consensus(reads, best);
+                if (best) showFound([best], false);
+                else if (state !== 'found') { setState('confirm'); showHint('confirm'); }
+              } else if (state !== 'found') {
+                const hasText = /[A-Za-z0-9]{3,}/.test(text);
+                misses = hasText ? misses + 1 : 0;
+                if (!hasText) { setState('search'); showHint('search'); }
+                else if (misses >= 5) { setState('unclear'); showHint('unclear'); }
+              }
+            }
+            wait = 60;
           }
         }
       } catch (e) {
@@ -1023,20 +1133,19 @@ async function openScanner(mode = 'serial') {
       }
       busy = false;
     }
-    if (running) setTimeout(loop, 200);
+    if (running) setTimeout(loop, wait);
   }
 
   $('[data-shoot]', d).onclick = async () => {
-    if (busy && !frozen) { /* let the live read finish */ }
     const c = grab(2000);
-    if (!c) return;
+    if (!c || !paddle) return;
     frozen = true; video.pause();
-    setStatus('Reading…');
+    shown = ''; state = ''; setState('reading'); setStatus('Reading the frozen picture…');
     try {
       const list = candidatesFor(mode, await readText(c));
       if (!running) return;
       if (list.length) showFound(list, true);
-      else result.innerHTML = `<span class="scan-status">Couldn’t read it. Move a little further away, zoom in, and keep it inside the box.</span><button class="text-link" data-retake>Try again</button>`;
+      else { setState('unclear'); result.innerHTML = `<span class="scan-status">Couldn’t read it. Move back a little, zoom in, and keep it inside the box.</span><button class="text-link" data-retake>Try again</button>`; }
     } catch (e) { console.error(e); setStatus('Couldn’t read that. Tap Type to enter it.'); }
   };
 
@@ -1049,7 +1158,7 @@ async function openScanner(mode = 'serial') {
       if (hw) { try { await track.applyConstraints({ advanced: [{ zoom: z }] }); } catch { /* ignore */ } digital = 1; }
       else { digital = z; video.style.transform = `scale(${z})`; }
       $$('button', zoomRow).forEach(b => b.setAttribute('aria-checked', String(+b.dataset.z === z)));
-      seen.clear();
+      resetReads(); lastThumb = null; steadyFrames = 0;
     };
     zoomRow.innerHTML = opts.map(z => `<button role="radio" aria-checked="false" data-z="${z}">${z}×</button>`).join('');
     zoomRow.onclick = e => { const b = e.target.closest('[data-z]'); if (b) apply(+b.dataset.z); };
@@ -1064,8 +1173,9 @@ async function openScanner(mode = 'serial') {
     if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
   }
 
+  setState('loading');
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    stream = await openBackCamera();
     if (!running) { stream.getTracks().forEach(t => t.stop()); return; }
     track = stream.getVideoTracks()[0];
     video.srcObject = stream;
@@ -1082,7 +1192,7 @@ async function openScanner(mode = 'serial') {
       }
     }
     if (!running) return;
-    setStatus('Looking for the ' + label + '…');
+    setState('search'); showHint('search');
     loop();
   } catch (e) {
     console.error(e);
