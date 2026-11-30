@@ -45,6 +45,7 @@ const ICON = {
   copy: svg('<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2"/>', 1.9),
   note: svg('<path d="M5 7h14M5 12h14M5 17h9"/>', 2.6),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 2.4),
+  trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>', 2),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.3-4.3"/>', 2.2),
   bolt: svg('<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>', 1.9),
   keyboard: svg('<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/>', 2),
@@ -196,7 +197,8 @@ const condClass = r => r.condition || 'none';
 function returnRow(r) {
   const ids = [assetId(r) || 'No asset number', r.serial].filter(Boolean).join(' · ');
   const status = r.exportedAt ? '' : (CONDITION[r.condition] || 'Not assessed');
-  return `<li><a class="row row-link return-row" href="#/r/${encodeURIComponent(r.id)}">
+  return `<li class="swipe-row"><button type="button" class="swipe-delete" data-act="swipe-delete" data-id="${esc(r.id)}" tabindex="-1" aria-label="Delete return for ${esc(r.studentName || 'unnamed student')}">${ICON.trash}<span>Delete</span></button>
+    <a class="row row-link return-row swipe-content" href="#/r/${encodeURIComponent(r.id)}">
     <span class="row-badge-icon cond-${condClass(r)}" aria-hidden="true">${ICON.laptop}</span>
     <span class="row-main"><span class="row-title">${esc(r.studentName || 'Unnamed student')}</span>
       <span class="row-sub">${esc(ids)}</span></span>
@@ -399,6 +401,62 @@ function renderReport(top = false) {
   window.scrollTo(0, top ? 0 : y);
 }
 
+/* ---------- Swipe left on a return in the list to delete it ---------- */
+const SWIPE_W = 92;
+let swipe = null, swallowClick = false;
+function closeSwipes(except) {
+  $$('.swipe-row.open').forEach(li => { if (li !== except) { li.classList.remove('open'); li.querySelector('.swipe-content').style.transform = ''; } });
+}
+app.addEventListener('pointerdown', e => {
+  const c = e.target.closest('.swipe-content');
+  if (!c || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const li = c.parentElement;
+  swipe = { li, c, x0: e.clientX, y0: e.clientY, base: li.classList.contains('open') ? -SWIPE_W : 0, x: 0, dragging: false, id: e.pointerId };
+});
+app.addEventListener('pointermove', e => {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const dx = e.clientX - swipe.x0, dy = e.clientY - swipe.y0;
+  if (!swipe.dragging) {
+    if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      swipe.dragging = true;
+      try { swipe.c.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      swipe.c.style.transition = 'none';
+      closeSwipes(swipe.li);
+    } else if (Math.abs(dy) > 10) { swipe = null; return; } else return;
+  }
+  swipe.x = Math.min(0, Math.max(-swipe.li.clientWidth, swipe.base + dx));
+  swipe.c.style.transform = `translateX(${swipe.x}px)`;
+});
+function endSwipe(e) {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const s = swipe; swipe = null;
+  if (!s.dragging) return;
+  swallowClick = true; setTimeout(() => { swallowClick = false; }, 400);
+  s.c.style.transition = '';
+  const full = s.x < -s.li.clientWidth * 0.55, open = s.x < -SWIPE_W / 2;
+  s.li.classList.toggle('open', open || full);
+  s.c.style.transform = open || full ? `translateX(${-SWIPE_W}px)` : '';
+  if (full) deleteFromList(s.li.querySelector('.swipe-delete').dataset.id);
+}
+app.addEventListener('pointerup', endSwipe);
+app.addEventListener('pointercancel', endSwipe);
+app.addEventListener('click', e => {
+  const c = e.target.closest('.swipe-content');
+  if (!c) { if (!e.target.closest('.swipe-delete')) closeSwipes(); return; }
+  // After a swipe, or tapping a row that's slid open, don't open the return.
+  if (swallowClick) { e.preventDefault(); e.stopPropagation(); swallowClick = false; return; } // the click a swipe leaves behind
+  if (c.parentElement.classList.contains('open')) { e.preventDefault(); e.stopPropagation(); closeSwipes(); } // tap an open row to close it
+}, true);
+
+async function deleteFromList(id) {
+  const r = homeReports.find(x => x.id === id);
+  const ok = await confirmSheet({ title: `Delete ${r?.studentName ? r.studentName + '’s return' : 'this return'}?`, message: 'The form, photos and signature will be removed from this phone. This can’t be undone.', confirm: 'Delete Return', destructive: true });
+  if (!ok) { closeSwipes(); return; }
+  await db.del(id);
+  toast('Return deleted');
+  await renderHome();
+}
+
 /* ---------- Events ---------- */
 app.addEventListener('input', e => {
   const t = e.target;
@@ -465,7 +523,8 @@ app.addEventListener('click', async e => {
     case 'new': { const r = newReport(); await db.put(r); location.hash = '#/r/' + encodeURIComponent(r.id); break; }
     case 'settings': openSettings(); break;
     case 'hide-hint': try { localStorage.setItem('laptop-returns.hint', '1'); } catch { /* ignore */ } b.closest('.hint').remove(); break;
-    case 'scan': isIOS ? startLiveText(b.dataset.mode) : openScanner(b.dataset.mode); break;
+    case 'scan': openScanner(b.dataset.mode); break;
+    case 'swipe-delete': deleteFromList(b.dataset.id); break;
     case 'app-scanner': hideCoach(); openScanner(b.dataset.mode); break;
     case 'hide-coach': hideCoach(); break;
     case 'photo': openPhoto(b.dataset.id); break;
@@ -649,19 +708,26 @@ function loadScript(src) {
   });
 }
 
-/* PaddleOCR (PP-OCRv4 text recognition) running in the browser through ONNX Runtime.
-   It's a modern AI reader, far better than older engines at small text on real objects.
-   About 22 MB downloads the first time the scanner opens, then it's cached for offline use. */
+/* PaddleOCR text recognition running in the browser through ONNX Runtime.
+   Two models work together:
+   - fast: PP-OCRv5 English (about 8 MB), reads every steady frame so the scanner feels live;
+   - big:  PP-OCRv5 server (about 85 MB), Paddle's most accurate reader, double-checks each frame.
+   Both download the first time the scanner opens and are cached for offline use after that. */
 const ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
-const PADDLE_BASE = 'https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets/';
-let paddle, paddleLoading;
+const HF_MODELS = 'https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/';
+const OCR_MODELS = {
+  fast: { model: HF_MODELS + 'english/rec.onnx', dict: HF_MODELS + 'english/dict.txt', size: 8e6 },
+  big: { model: HF_MODELS + 'chinese/rec.onnx', dict: HF_MODELS + 'chinese/dict.txt', size: 85e6 },
+};
+const ocrModels = {}, ocrLoading = {};
+let paddle = null; // set once the fast model is ready
 
-async function fetchWithProgress(url, onProgress) {
+async function fetchWithProgress(url, onProgress, expected) {
   const res = await fetch(url);
   if (!res.ok) throw new Error('Download failed: ' + url);
   if (!res.body) return new Uint8Array(await res.arrayBuffer());
   // The size header can be the compressed size, so it's only used for a rough progress figure.
-  const total = +res.headers.get('content-length') || 11e6;
+  const total = +res.headers.get('content-length') || expected || 1e7;
   const reader = res.body.getReader(), chunks = [];
   let got = 0;
   for (;;) {
@@ -676,23 +742,25 @@ async function fetchWithProgress(url, onProgress) {
   return out;
 }
 
-function getPaddle(onProgress) {
-  if (paddle) return Promise.resolve(paddle);
-  return paddleLoading ||= (async () => {
+function getModel(which, onProgress) {
+  if (ocrModels[which]) return Promise.resolve(ocrModels[which]);
+  return ocrLoading[which] ||= (async () => {
     await loadScript(ORT_BASE + 'ort.wasm.min.js');
     ort.env.wasm.wasmPaths = ORT_BASE;
     ort.env.wasm.numThreads = 1;
-    const [model, keys] = await Promise.all([
-      fetchWithProgress(PADDLE_BASE + 'ch_PP-OCRv4_rec_infer.onnx', onProgress),
-      fetch(PADDLE_BASE + 'ppocr_keys_v1.txt').then(r => r.text()),
+    const m = OCR_MODELS[which];
+    const [bytes, keys] = await Promise.all([
+      fetchWithProgress(m.model, onProgress, m.size),
+      fetch(m.dict).then(r => { if (!r.ok) throw new Error('Download failed'); return r.text(); }),
     ]);
-    const session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'] });
+    const session = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] });
     const lines = keys.split(/\r?\n/);
     if (lines[lines.length - 1] === '') lines.pop();
-    paddle = { session, dict: ['', ...lines, ' '] }; // index 0 = CTC blank, last = space
-    return paddle;
-  })().catch(e => { paddleLoading = null; throw e; });
+    ocrModels[which] = { session, dict: ['', ...lines, ' '] }; // index 0 = CTC blank, last = space
+    return ocrModels[which];
+  })().catch(e => { ocrLoading[which] = null; throw e; });
 }
+async function getPaddle(onProgress) { paddle = await getModel('fast', onProgress); return paddle; }
 
 /* Shrink in halving steps. One big jump turns fine textures (a screen's pixel grid, brushed
    aluminium) into interference patterns over the letters; halving averages them away. */
@@ -711,8 +779,8 @@ function shrinkTo(src, targetH) {
 function copyCanvas(c) { const n = document.createElement('canvas'); n.width = c.width; n.height = c.height; n.getContext('2d').drawImage(c, 0, 0); return n; }
 
 /* Read one line of text from a canvas (the raw camera crop, not contrast-boosted). */
-async function readLine(canvas) {
-  const { session, dict } = await getPaddle();
+async function readLine(canvas, which = 'fast', withPositions = false) {
+  const { session, dict } = await getModel(which);
   const src = shrinkTo(canvas, 48);
   const H = 48, W = Math.min(960, Math.max(16, Math.round(src.width * H / src.height)));
   const c = document.createElement('canvas');
@@ -726,12 +794,14 @@ async function readLine(canvas) {
   const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, W]) });
   const o = out[session.outputNames[0]], [, T, C] = o.dims;
   let s = '', prev = 0;
+  const pos = [];
   for (let t = 0; t < T; t++) {
     let best = 0, bv = -Infinity;
     for (let k = 0; k < C; k++) { const v = o.data[t * C + k]; if (v > bv) { bv = v; best = k; } }
-    if (best !== prev && best !== 0) s += dict[best];
+    if (best !== prev && best !== 0) { s += dict[best]; for (let i = 0; i < dict[best].length; i++) pos.push((t + 0.5) / T); }
     prev = best;
   }
+  if (withPositions) return { text: s, pos };
   return s;
 }
 
@@ -778,7 +848,7 @@ function findLines(c) {
   });
 }
 
-async function readText(raw) {
+async function readLines(raw, which = 'fast') {
   // Find lines on a smoothed, contrast-boosted copy, then read each line from the raw crop.
   const lines = findLines(enhance(copyCanvas(shrinkTo(raw, 120))));
   const out = [];
@@ -786,11 +856,31 @@ async function readText(raw) {
     const lc = document.createElement('canvas');
     lc.width = Math.max(1, Math.round(L.w * raw.width)); lc.height = Math.max(1, Math.round(L.h * raw.height));
     lc.getContext('2d').drawImage(raw, L.x * raw.width, L.y * raw.height, lc.width, lc.height, 0, 0, lc.width, lc.height);
-    out.push(await readLine(lc));
+    const r = await readLine(lc, which, true);
+    out.push({ text: r.text, pos: r.pos.map(p => L.x + p * L.w) });
   }
   // If line finding found nothing useful, read the whole crop as one line.
-  if (!out.some(t => /\d/.test(t))) out.push(await readLine(raw));
-  return out.join('\n');
+  if (!out.some(l => /\d/.test(l.text))) { const r = await readLine(raw, which, true); out.push(r); }
+  return out;
+}
+async function readText(raw, which = 'fast') { return (await readLines(raw, which)).map(l => l.text).join('\n'); }
+
+/* Candidates from lines, minus any that sit against an edge of the box, where part of the
+   number is probably outside it (e.g. "C02WXGWXGW" with the last X cut off). */
+function safeCandidates(mode, lines) {
+  const ok = [], cut = [], EDGE = 0.04;
+  for (const l of lines) {
+    // Same normalising as the clean-up, keeping each character's position.
+    const chars = [], pos = [];
+    [...l.text].forEach((ch, i) => { if (/[A-Za-z0-9]/.test(ch)) { chars.push(ch.toUpperCase().replace('O', '0').replace('I', '1')); pos.push(l.pos?.[i] ?? 0.5); } });
+    const flat = chars.join('');
+    for (const v of candidatesFor(mode, l.text)) {
+      const at = flat.lastIndexOf(v);
+      const first = at >= 0 ? pos[at] : 0.5, last = at >= 0 ? pos[at + v.length - 1] : 0.5;
+      (first < EDGE || last > 1 - EDGE ? cut : ok).push(v);
+    }
+  }
+  return { list: [...new Set(ok)], cutOff: cut.length > 0 && ok.length === 0 };
 }
 
 /* ---------- Smart clean-up: keep only the serial / asset number ----------
@@ -804,13 +894,23 @@ function serialCandidates(text) {
     .replace(/model\s*(no\.?|number)?\s*:?\s*A\s?\d{4}/gi, ' ')
     .replace(/EMC\s*:?\s*\d{3,4}/gi, ' ')
     .replace(/\bA\d{4}\b/g, ' ');
-  for (let tok of t.split(/[^A-Za-z0-9]+/)) {
-    if (!tok) continue;
-    tok = tok.replace(/^.*[a-z]/, ''); // drop a word glued to the front: "Serial", "iral", "SerialNo"
-    tok = tok.replace(/^(SERIALNUMBER|SERIALNO|SERIAL|SN|NO)(?=[A-Z0-9]{10,12}$)/, '');
+  // Words like "Serial", "No" or a fragment like "iral" are dropped from the front of a piece.
+  // A lowercase letter inside an otherwise capital serial is just a misread capital.
+  const pieces = t.split(/[^A-Za-z0-9]+/).filter(Boolean).map(tok => {
+    let prev;
+    do { prev = tok; tok = tok.replace(/^[A-Z]?[a-z]+(?=[A-Za-z0-9])/, ''); } while (tok !== prev && /[a-z]/.test(tok.slice(0, 2)));
+    if (/^[A-Z]?[a-z]+$/.test(tok)) return ''; // the whole piece is a word
+    return tok.toUpperCase().replace(/^(SERIALNUMBER|SERIALNO|SERIAL|SN|NO)(?=[A-Z0-9]{10,12}$)/, '');
+  });
+  const consider = tok => {
     tok = tok.replace(/O/g, '0').replace(/I/g, '1');
-    if (tok.length < 10 || tok.length > 12 || !/\d/.test(tok)) continue; // Apple serials are 10-12 characters
+    if (tok.length < 10 || tok.length > 12 || !/\d/.test(tok)) return; // Apple serials are 10-12 characters
     if (!found.includes(tok)) found.push(tok);
+  };
+  pieces.forEach(consider);
+  // The reader sometimes puts a space inside a serial ("C02WXG WXGWX"): try neighbours joined.
+  for (let i = 0; i + 1 < pieces.length; i++) {
+    if (pieces[i] && pieces[i + 1] && /\d/.test(pieces[i] + pieces[i + 1])) consider(pieces[i] + pieces[i + 1]);
   }
   const score = s => (s.length === 12 || s.length === 10 ? 4 : 0) + (/[A-Z]/.test(s) ? 2 : 0) + (/^[A-Z]/.test(s) ? 1 : 0);
   return found.sort((a, b) => score(b) - score(a)).slice(0, 4);
@@ -967,31 +1067,32 @@ async function openBackCamera() {
   return s;
 }
 
-/* Small greyscale copy of the guide box, used to tell if the phone is moving. */
+/* Tiny, smoothed greyscale copy of the guide box, used to tell if the phone is moving.
+   Shrinking it this far averages away fine texture (screen pixels, brushed metal) and
+   the small jitter of a hand-held phone, so only real movement registers. */
 function thumb(c) {
-  const w = 160, h = Math.max(20, Math.round(160 * c.height / c.width));
+  const s = shrinkTo(c, 16), w = 64, h = 16;
   const t = document.createElement('canvas');
   t.width = w; t.height = h;
   const x = t.getContext('2d', { willReadFrequently: true });
-  x.drawImage(shrinkTo(c, h), 0, 0, w, h);
-  enhance(t);
-  const d = x.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(s, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
   for (let i = 0; i < g.length; i++) g[i] = d[i * 4];
   return g;
 }
-/* How much the picture changed between two frames, compared with how much detail (text) there is.
-   Watching the text itself catches movement even on a plain aluminium background. */
+/* Average change between two frames, relative to how much contrast the picture has. */
 function motionBetween(a, b) {
   if (!a || !b || a.length !== b.length) return 1;
   let mean = 0;
-  for (let i = 0; i < a.length; i++) mean += a[i];
+  for (const v of a) mean += v;
   mean /= a.length;
-  let detail = 0, changed = 0;
-  for (let i = 0; i < a.length; i++) {
-    if (Math.abs(a[i] - mean) > 50) detail++;
-    if (Math.abs(a[i] - b[i]) > 50) changed++;
-  }
-  return changed / Math.max(detail, a.length * 0.01);
+  let sd = 0;
+  for (const v of a) sd += (v - mean) ** 2;
+  sd = Math.sqrt(sd / a.length);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
+  return (diff / a.length) / (sd + 8);
 }
 
 const SPINNER = '<span class="spin" aria-hidden="true"></span>';
@@ -1017,6 +1118,7 @@ async function openScanner(mode = 'serial') {
     <div class="scan-stage"><video playsinline muted autoplay></video></div>
     <div class="scan-mask"><div class="scan-box${mode === 'asset' ? ' asset' : ''}" data-state="loading">
       <div class="scan-state" role="status" aria-live="polite"><span class="scan-state-icon"></span><span class="scan-state-text"></span></div>
+      <svg class="scan-progress" aria-hidden="true"><rect pathLength="100"></rect></svg>
       <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i><i class="scan-line"></i></div></div>
     <div class="scan-top">
       <button class="round-btn" data-close aria-label="Close scanner">${ICON.close}</button>
@@ -1027,12 +1129,13 @@ async function openScanner(mode = 'serial') {
       ? 'Fit the asset label inside the box.'
       : 'Fit the serial number inside the box. Hold about 15 cm away and use zoom. Too close and it blurs.<br><span class="scan-hint-tip">Laptop turns on? Scan it from System Settings → General → About instead.</span>'}</p>
     <div class="scan-bottom">
+      <div class="big-model" hidden><em></em><i><span></span></i></div>
       <div class="zoom-row" role="radiogroup" aria-label="Zoom"></div>
       <div class="scan-result"><span class="scan-status">Starting camera…</span></div>
       <div class="scan-actions">
         <button class="text-btn" data-type>${ICON.keyboard}<span>Type</span></button>
         <button class="shutter" data-shoot aria-label="Read now"><span></span></button>
-        <span></span>
+        ${isIOS ? `<button class="text-btn" data-livetext>${ICON.scan}<span>Scan Text</span></button>` : '<span></span>'}
       </div>
     </div>`, () => stop(), 'scanner');
 
@@ -1043,10 +1146,26 @@ async function openScanner(mode = 'serial') {
   let reads = [], best = null, lastThumb = null, steadyFrames = 0, misses = 0, state = '', shown = '';
   const resetReads = () => { reads = []; best = null; misses = 0; };
 
+  /* The border draws itself around the box to show how close it is to a result:
+     filling while you hold still, then reading, checking, and complete when found. */
+  const ring = $('.scan-progress', d), ringRect = $('rect', ring);
+  function sizeRing() {
+    const w = box.clientWidth, h = box.clientHeight;
+    ring.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    Object.entries({ x: 1.5, y: 1.5, width: w - 3, height: h - 3, rx: 11 }).forEach(([k, v]) => ringRect.setAttribute(k, v));
+  }
+  sizeRing();
+  window.addEventListener('resize', sizeRing);
+  d.addEventListener('close', () => window.removeEventListener('resize', sizeRing));
+  function setProgress(p) { ringRect.style.strokeDashoffset = String(100 - Math.max(0, Math.min(100, p))); }
+  setProgress(0);
+
   function setState(s) {
     if (s === state) return;
     state = s;
     box.dataset.state = s;
+    const p = { loading: 0, search: 0, unclear: 0, reading: 45, confirm: 75, found: 100 }[s];
+    if (p !== undefined) setProgress(p);
     stateIcon.innerHTML = SCAN_STATES[s].icon;
     stateText.textContent = SCAN_STATES[s].text.replace('{label}', label);
   }
@@ -1068,6 +1187,8 @@ async function openScanner(mode = 'serial') {
   function stop() { running = false; stream?.getTracks().forEach(t => t.stop()); }
   $('[data-close]', d).onclick = () => d.close();
   $('[data-type]', d).onclick = () => { d.close(); setTimeout(() => $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus(), 50); };
+  const lt = $('[data-livetext]', d);
+  if (lt) lt.onclick = () => { d.close(); focusForScan(mode); }; // iPhone's own Scan Text, via the field
 
   function showFound(list, final) {
     if (!list.length) return;
@@ -1121,19 +1242,31 @@ async function openScanner(mode = 'serial') {
           // 1. Is the phone moving? Skip reading until it settles, and say so.
           const t = thumb(c), motion = motionBetween(t, lastThumb);
           lastThumb = t;
-          steadyFrames = motion < 0.35 ? steadyFrames + 1 : 0;
+          steadyFrames = motion < 0.3 ? steadyFrames + 1 : 0;
           if (steadyFrames < 3) {
-            if (state !== 'found') { setState('still'); showHint('still'); }
+            if (state !== 'found') { setState('still'); showHint('still'); setProgress(steadyFrames * 13); }
           } else {
             // 2. Steady: read the text in the box.
             if (state !== 'found' && state !== 'confirm') { setState('reading'); showHint('reading'); }
-            const text = await readText(c);
-            const list = candidatesFor(mode, text);
+            const lines = await readLines(c);
+            const text = lines.map(l => l.text).join('\n');
+            let { list, cutOff } = safeCandidates(mode, lines);
+            // When the big model is ready it reads the same frame too, and its answer wins.
+            if (ocrModels.big && running && !frozen && /[A-Za-z0-9]{3,}/.test(text)) {
+              const big = safeCandidates(mode, await readLines(c, 'big'));
+              if (big.list.length) list = [...new Set([...big.list, ...list])];
+              cutOff = cutOff || big.cutOff;
+            }
+            // If the phone moved while reading, this frame can't be trusted.
+            const after = grab(1000);
+            if (after && motionBetween(t, thumb(after)) >= 0.3) { list = []; cutOff = false; steadyFrames = 0; }
             if (running && !frozen) {
-              if (list.length) {
+              if (cutOff && !list.length && state !== 'found') {
+                setState('unclear'); setStatus('Part of the number is outside the box. Move back a little or zoom out so it all fits.');
+              } else if (list.length) {
                 misses = 0;
-                reads.push(list[0]);
-                if (reads.length > 10) reads.shift();
+                reads.push(list[0]); // one vote per frame; two frames must agree
+                while (reads.length > 10) reads.shift();
                 best = consensus(reads, best);
                 if (best) showFound([best], false);
                 else if (state !== 'found') { setState('confirm'); showHint('confirm'); }
@@ -1165,7 +1298,9 @@ async function openScanner(mode = 'serial') {
     frozen = true; video.pause();
     shown = ''; state = ''; setState('reading'); setStatus('Reading the frozen picture…');
     try {
-      const list = candidatesFor(mode, await readText(c));
+      const which = ocrModels.big ? 'big' : 'fast';
+      const a = safeCandidates(mode, await readLines(c, which)), b = safeCandidates(mode, await readLines(c, 'fast'));
+      const list = [...new Set([...a.list, ...b.list])];
       if (!running) return;
       if (list.length) showFound(list, true);
       else { setState('unclear'); result.innerHTML = `<span class="scan-status">Couldn’t read it. Move back a little, zoom in, and keep it inside the box.</span><button class="text-link" data-retake>Try again</button>`; }
@@ -1207,7 +1342,7 @@ async function openScanner(mode = 'serial') {
     if (!paddle) {
       setStatus('Getting the text reader ready…');
       try {
-        await getPaddle(p => { if (running) setStatus(`Downloading the text reader… ${Math.round(p * 100)}%<br><small>About 22 MB, first time only. After this it works offline.</small>`); });
+        await getPaddle(p => { if (running) setStatus(`Downloading the text reader… ${Math.round(p * 100)}%<br><small>About 20 MB, first time only. After this it works offline.</small>`); });
       } catch (e) {
         console.error(e);
         if (running) setStatus(navigator.onLine ? 'Couldn’t load the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
@@ -1217,6 +1352,14 @@ async function openScanner(mode = 'serial') {
     if (!running) return;
     setState('search'); showHint('search');
     loop();
+    // Fetch the big, more accurate model in the background; scanning works meanwhile.
+    if (!ocrModels.big) {
+      const bar = $('.big-model', d);
+      bar.hidden = false;
+      getModel('big', p => { bar.querySelector('span').style.width = Math.round(p * 100) + '%'; bar.querySelector('em').textContent = `Downloading high-accuracy reader… ${Math.round(p * 100)}%`; })
+        .then(() => { bar.querySelector('em').textContent = 'High-accuracy reader on'; bar.querySelector('span').style.width = '100%'; setTimeout(() => { bar.hidden = true; }, 2500); })
+        .catch(() => { bar.querySelector('em').textContent = 'High-accuracy reader unavailable (needs internet once)'; setTimeout(() => { bar.hidden = true; }, 4000); });
+    }
   } catch (e) {
     console.error(e);
     if (!running) return;

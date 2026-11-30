@@ -290,6 +290,16 @@ button.progress-label strong { color: var(--accent); font-weight: 600; }
 .search svg { width: 18px; height: 18px; }
 .search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--label); -webkit-appearance: none; appearance: none; }
 .return-row { gap: 12px; }
+/* Swipe-to-delete */
+.swipe-row { overflow: hidden; }
+.swipe-content { position: relative; z-index: 1; background: var(--card); touch-action: pan-y; transition: transform .25s cubic-bezier(.2, .8, .2, 1); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.swipe-delete {
+  position: absolute; top: 0; bottom: 0; right: 0; width: 92px; z-index: 0; border: 0; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  background: var(--red-bg); color: #fff; font-size: .765rem; font-weight: 600;
+}
+.swipe-delete svg { width: 22px; height: 22px; }
+@media (prefers-reduced-motion: reduce) { .swipe-content { transition: none; } }
 .row-badge-icon { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; flex: none; }
 .row-badge-icon svg { width: 22px; height: 22px; }
 .row-badge-icon.cond-good { background: var(--good-tint); color: var(--good); }
@@ -384,6 +394,14 @@ dialog.scanner::backdrop { background: #000; }
 .scan-box[data-state="reading"] .scan-line, .scan-box[data-state="confirm"] .scan-line { display: block; }
 .scan-box[data-state="found"] { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .58), inset 0 0 0 2px rgba(48, 209, 88, .55); }
 
+/* Progress border that draws itself around the box */
+.scan-progress { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.scan-progress rect {
+  fill: none; stroke: var(--corner); stroke-width: 3; stroke-linecap: round;
+  stroke-dasharray: 100; stroke-dashoffset: 100;
+  transition: stroke-dashoffset .35s ease-out, stroke .2s;
+}
+
 /* Status pill above the guide box */
 .scan-state {
   position: absolute; left: 50%; bottom: calc(100% + 14px); transform: translateX(-50%);
@@ -423,6 +441,10 @@ dialog.scanner::backdrop { background: #000; }
   position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 16px calc(18px + env(safe-area-inset-bottom));
   background: linear-gradient(to top, rgba(0,0,0,.85) 55%, transparent); display: flex; flex-direction: column; align-items: center; gap: 14px;
 }
+.big-model { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 5px; align-items: center; }
+.big-model em { font-style: normal; font-size: .72rem; color: rgba(255,255,255,.75); }
+.big-model i { display: block; width: 100%; height: 3px; border-radius: 2px; background: rgba(255,255,255,.2); overflow: hidden; }
+.big-model span { display: block; height: 100%; width: 0; background: #4BA3FF; transition: width .3s; }
 .zoom-row { display: flex; gap: 6px; padding: 4px; border-radius: 22px; background: rgba(40, 40, 44, .7); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
 .zoom-row button { min-width: 44px; height: 36px; border-radius: 18px; border: 0; background: transparent; color: #fff; font-weight: 600; font-size: .82rem; cursor: pointer; }
 .zoom-row button[aria-checked="true"] { background: rgba(255,255,255,.92); color: #000; }

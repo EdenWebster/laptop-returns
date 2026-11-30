@@ -1,7 +1,7 @@
 // Offline support: keeps the app, the PDF maker and the text reader on the phone after first use.
-const VERSION = 'laptop-returns-v8';
+const VERSION = 'laptop-returns-v9';
 // Libraries are pinned to exact versions, so they live in their own cache that app updates
-// don't clear. That way the ~22 MB text reader is only ever downloaded once.
+// don't clear. That way the text reader models (about 105 MB) are only ever downloaded once.
 const LIB_CACHE = 'laptop-returns-libs-v1';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
@@ -46,7 +46,7 @@ self.addEventListener('fetch', e => {
   }
 
   // Libraries from CDNs (PDF maker, text reader): cache first, they never change at a fixed version.
-  if (/cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net/.test(url.host)) {
+  if (/cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|huggingface\.co/.test(url.host)) {
     e.respondWith((async () => {
       const cache = await caches.open(LIB_CACHE);
       const cached = await cache.match(req);
