@@ -12,6 +12,7 @@ const AGREEMENT = 'Upon signing this document, the laptop owner hereby agrees to
 
 /* ---------- Small helpers ---------- */
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => (self.crypto?.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const hasVal = v => String(v ?? '').trim() !== '';
@@ -22,6 +23,7 @@ const yesNo = v => (v === 'yes' ? 'Yes' : v === 'no' ? 'No' : '—');
 const listJoin = a => (a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]);
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function fmtDate(iso) {
   const d = new Date(iso), now = new Date();
@@ -30,21 +32,38 @@ function fmtDate(iso) {
 }
 const fmtLong = iso => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 
+const svg = (body, sw = 1.8) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICON = {
-  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
-  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  plus: svg('<path d="M12 5v14M5 12h14"/>', 2.4),
+  gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+  back: svg('<path d="M15 5l-7 7 7 7"/>', 2.4),
   chevron: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
-  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
-  camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5A2 2 0 0 1 5 6.5h2.2l1.4-2h6.8l1.4 2H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.8"/></svg>',
-  photo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 15.5l-5-5-9 9"/></svg>',
-  scan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M8 9.5v5M11 9.5v5M13.5 9.5v5M16 9.5v5"/></svg>',
-  share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5"/><path d="M8 11H6.5A1.5 1.5 0 0 0 5 12.5v7A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H16"/></svg>',
-  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2"/></svg>',
-  note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9"/></svg>',
-  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  check: svg('<path d="M5 12.5l4.5 4.5L19 7"/>', 2.8),
+  camera: svg('<path d="M3 8.5A2 2 0 0 1 5 6.5h2.2l1.4-2h6.8l1.4 2H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.8"/>'),
+  photo: svg('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 15.5l-5-5-9 9"/>'),
+  scan: svg('<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M8 9.5v5M11 9.5v5M13.5 9.5v5M16 9.5v5"/>', 2),
+  share: svg('<path d="M12 3v12M7.5 7.5L12 3l4.5 4.5"/><path d="M8 11H6.5A1.5 1.5 0 0 0 5 12.5v7A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H16"/>', 2),
+  copy: svg('<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2"/>', 1.9),
+  note: svg('<path d="M5 7h14M5 12h14M5 17h9"/>', 2.6),
+  close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 2.4),
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.3-4.3"/>', 2.2),
+  bolt: svg('<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>', 1.9),
+  keyboard: svg('<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/>', 2),
+  person: svg('<circle cx="12" cy="8" r="3.6"/><path d="M5 20c1-3.6 3.8-5.6 7-5.6s6 2 7 5.6"/>'),
+  laptop: svg('<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 18.5h19"/>'),
+  list: svg('<path d="M10 6.5h10M10 12h10M10 17.5h10"/><path d="M3.5 6.5l1.4 1.4L7.5 5.3M3.5 12l1.4 1.4 2.6-2.6M3.5 17.5l1.4 1.4 2.6-2.6"/>'),
+  shield: svg('<path d="M12 3l7 3v5.2c0 4.4-3 7.9-7 9.8-4-1.9-7-5.4-7-9.8V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>'),
+  alert: svg('<path d="M10.3 4.3L2.7 18a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0z"/><path d="M12 10v4M12 17.3v.2"/>'),
+  dollar: svg('<circle cx="12" cy="12" r="9"/><path d="M14.8 9.4c-.5-1-1.6-1.6-2.8-1.6-1.6 0-2.8.9-2.8 2.1 0 2.9 5.8 1.5 5.8 4.4 0 1.2-1.3 2.2-3 2.2-1.3 0-2.5-.6-3-1.7M12 6.2v1.6M12 16.5v1.4"/>'),
+  wrench: svg('<path d="M14.7 6.3a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3z"/><path d="M14.7 6.3L17.5 3.5a4.5 4.5 0 0 1 3 3l-2.8 2.8"/>'),
+  pen: svg('<path d="M3.5 20.5c2.5-.6 3.6-4.6 5.6-4.6 1.8 0 1.2 3.6 3 3.6 1.5 0 2-1.8 3.4-1.8"/><path d="M14.5 3.5l3 3-7.2 7.2H7.3v-3z"/>'),
+  bezel: svg('<rect x="3" y="4" width="18" height="13" rx="2"/><rect x="6.2" y="7" width="11.6" height="7" rx=".6"/><path d="M3 10.5l3.2.9M17.8 11.5l3.2 1.8"/>'),
+  trackpad: svg('<rect x="5" y="3.5" width="14" height="17" rx="2.6"/><path d="M10 8l2 3-1.6 2 2.2 3.5"/>'),
+  screen: svg('<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M13.5 4l-2.3 4.2 3 2-2.6 5.8M8 20h8"/>'),
+  dent: svg('<path d="M20 4.5H9.5a5.5 5.5 0 0 0-5.5 5.5v9.5"/><path d="M4 14c2.8.2 5-1.4 5.6-4.6"/>'),
   done: '<svg viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="26" fill="currentColor"/><path d="M17 28.5l7.5 7.5L39.5 21" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
+const DAMAGE_ICON = { bezel: ICON.bezel, trackpad: ICON.trackpad, screen: ICON.screen, dent: ICON.dent };
 
 /* ---------- Settings (per device) ---------- */
 const SETTINGS_KEY = 'laptop-returns.settings';
@@ -111,6 +130,23 @@ function totals(r) {
   return { cable, adapter, repair, calculated, anything, manual, final: manual ? num(r.finalCost) : calculated };
 }
 const loanId = r => (r.loan ? (r.loanAsset ? 'A000' + r.loanAsset : 'Yes (asset number not recorded)') : 'No loan');
+function damageList(r) { return DAMAGE.filter(([k]) => r.damage[k]).map(([, t]) => t); }
+
+/* Progress through the form. Sign-off is left out because some returns are signed on paper. */
+function steps(r) {
+  const damaged = r.condition === 'damaged' || r.condition === 'review';
+  const t = totals(r);
+  return [
+    { key: 'details', label: 'Details', done: hasVal(r.studentName) && !!r.asset && hasVal(r.serial) && (!r.loan || !!r.loanAsset) },
+    { key: 'checklist', label: 'Checklist', done: r.findMy && !!r.cable && !!r.adapter },
+    { key: 'condition', label: 'Condition', done: !!r.condition },
+    ...(damaged ? [
+      { key: 'damage', label: 'Damage', done: damageList(r).length > 0 || hasVal(r.other) },
+      { key: 'photos', label: 'Photos', done: r.photos.length > 0 },
+    ] : []),
+    { key: 'costs', label: 'Costs', done: r.condition === 'good' ? !(r.cable === 'no' || r.adapter === 'no') || t.final > 0 : t.final > 0 },
+  ];
+}
 
 /* ---------- App state, saving, routing ---------- */
 const app = $('#app');
@@ -146,6 +182,9 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 /* ---------- Home ---------- */
+let homeReports = [];
+let homeQuery = '';
+
 function installHint() {
   let dismissed = false;
   try { dismissed = localStorage.getItem('laptop-returns.hint') === '1'; } catch { /* ignore */ }
@@ -154,111 +193,161 @@ function installHint() {
     <button class="icon-btn" data-act="hide-hint" aria-label="Hide tip">${ICON.close}</button></div>`;
 }
 
-function reportList(title, items) {
-  if (!items.length) return '';
-  return `<section><h2 class="group-header">${title}</h2><ul class="group" role="list">${items.map(r => {
-    const sub = [assetId(r) || 'No asset number', CONDITION[r.condition], fmtDate(r.updatedAt)].filter(Boolean).join(' · ');
-    return `<li><a class="row row-link" href="#/r/${encodeURIComponent(r.id)}">
-      <span class="row-main"><span class="row-title">${esc(r.studentName || 'Unnamed student')}</span><span class="row-sub">${esc(sub)}</span></span>
-      ${r.photos?.length ? `<span class="row-badge" aria-label="${r.photos.length} photos">${ICON.photo}${r.photos.length}</span>` : ''}${ICON.chevron}</a></li>`;
-  }).join('')}</ul></section>`;
+const condClass = r => r.condition || 'none';
+function returnRow(r) {
+  const ids = [assetId(r) || 'No asset number', r.serial].filter(Boolean).join(' · ');
+  const status = r.exportedAt ? '' : (CONDITION[r.condition] || 'Not assessed');
+  return `<li><a class="row row-link return-row" href="#/r/${encodeURIComponent(r.id)}">
+    <span class="row-badge-icon cond-${condClass(r)}" aria-hidden="true">${ICON.laptop}</span>
+    <span class="row-main"><span class="row-title">${esc(r.studentName || 'Unnamed student')}</span>
+      <span class="row-sub">${esc(ids)}</span></span>
+    <span class="row-meta"><span class="row-date">${esc(fmtDate(r.updatedAt))}</span>
+      ${r.exportedAt ? '<span class="pill pill-ok">Exported</span>' : `<span class="pill pill-cond-${condClass(r)}">${esc(status)}</span>`}</span>
+    ${ICON.chevron}</a></li>`;
+}
+
+function renderLists() {
+  const q = homeQuery.trim().toUpperCase();
+  const match = r => !q || [r.studentName, assetId(r), r.serial, r.loan ? 'A000' + r.loanAsset : ''].some(v => String(v || '').toUpperCase().includes(q));
+  const items = homeReports.filter(match);
+  const open = items.filter(r => !r.exportedAt), sent = items.filter(r => r.exportedAt);
+  const list = (title, arr) => arr.length
+    ? `<section><h2 class="group-header">${title} <span class="count">${arr.length}</span></h2><ul class="group" role="list">${arr.map(returnRow).join('')}</ul></section>` : '';
+  $('#lists').innerHTML = !homeReports.length
+    ? `<div class="empty"><div class="empty-icon">${ICON.laptop}</div><p><strong>No returns yet</strong><br>Tap New Return when a student hands in their laptop.</p></div>`
+    : items.length ? list('In progress', open) + list('Exported', sent)
+      : `<p class="empty-search">No returns match “${esc(homeQuery.trim())}”.</p>`;
 }
 
 async function renderHome() {
   revokeAll();
-  const all = (await db.all()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const open = all.filter(r => !r.exportedAt), sent = all.filter(r => r.exportedAt);
+  homeReports = (await db.all()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const openCount = homeReports.filter(r => !r.exportedAt).length;
   document.title = 'Laptop Returns';
   app.innerHTML = `
     <header class="nav"><div class="nav-inner"><span></span><span></span>
       <button class="icon-btn" data-act="settings" aria-label="Settings">${ICON.gear}</button></div></header>
     <main class="page">
       <h1 class="large-title">Returns</h1>
+      <p class="subtitle">${homeReports.length ? `${openCount} in progress · ${homeReports.length - openCount} exported` : 'Student laptop returns and damage reports'}</p>
       ${installHint()}
-      <div class="home-actions"><button class="btn btn-prominent btn-block" data-act="new">${ICON.plus}New Return</button></div>
-      ${reportList('In progress', open)}
-      ${reportList('Exported', sent)}
-      ${all.length ? '' : '<p class="empty">No returns yet.<br>Tap New Return when a student hands in their laptop.</p>'}
+      ${homeReports.length > 2 ? `<label class="search" for="search">${ICON.search}<input id="search" type="search" value="${esc(homeQuery)}" placeholder="Search name, asset or serial" autocomplete="off" autocorrect="off" spellcheck="false"></label>` : ''}
+      <button class="btn btn-prominent btn-block" data-act="new">${ICON.plus}New Return</button>
+      <div id="lists"></div>
     </main>`;
+  renderLists();
   window.scrollTo(0, 0);
 }
 
 /* ---------- Report form ---------- */
-const seg = (name, opts, val, labelledby, full = false) =>
-  `<div class="seg${full ? ' full' : ''}" role="radiogroup" aria-labelledby="${labelledby}">${opts.map(([v, t]) =>
-    `<button type="button" role="radio" aria-checked="${val === v}" data-seg="${name}" data-val="${v}">${t}</button>`).join('')}</div>`;
+const secHead = (step, icon, title, extra = '') =>
+  `<h2 class="sec-head" ${step ? `data-step="${step}"` : ''}><span class="sec-icon">${icon}</span><span class="grow">${title}</span>${extra}${step ? `<span class="sec-done" title="Complete">${ICON.check}<span class="vh">Complete</span></span>` : ''}</h2>`;
+
+const seg = (name, opts, val, labelledby) =>
+  `<div class="seg" role="radiogroup" aria-labelledby="${labelledby}">${opts.map(([v, t]) =>
+    `<button type="button" role="radio" aria-checked="${val === v}" data-seg="${name}" data-val="${v}" class="seg-${v}">${t}</button>`).join('')}</div>`;
 
 const moneyField = (label, f, val, id) =>
   `<label class="row field" for="${id}"><span class="row-label">${label}</span><span class="prefix" aria-hidden="true">$</span>
    <input id="${id}" data-f="${f}" value="${esc(val)}" inputmode="decimal" placeholder="0.00" autocomplete="off" class="mono"></label>`;
 
+function tagHTML(r) {
+  const st = steps(r), done = st.filter(s => s.done).length, next = st.find(s => !s.done);
+  const t = totals(r);
+  const pill = r.exportedAt ? '<span class="pill pill-ok">Exported</span>'
+    : next ? '<span class="pill pill-draft">In progress</span>' : '<span class="pill pill-ready">Ready to export</span>';
+  return `<div class="tag-top">${pill}<span class="tag-date">${esc(fmtLong(r.createdAt))}</span></div>
+    <div class="tag-name">${esc(r.studentName || 'New return')}</div>
+    <div class="tag-ids mono"><span>${esc(assetId(r) || 'A000 ––––')}</span><span class="sep" aria-hidden="true"></span><span>${esc(r.serial || 'Serial –')}</span></div>
+    <div class="tag-stats">
+      <div><span class="stat-label">Condition</span><span class="stat-value"><i class="dot cond-${condClass(r)}" aria-hidden="true"></i>${esc(CONDITION[r.condition] || 'Not assessed')}</span></div>
+      <div><span class="stat-label">Final cost</span><span class="stat-value mono">${t.manual || t.anything ? money(t.final) : '—'}</span></div>
+      <div><span class="stat-label">Loan</span><span class="stat-value mono">${r.loan ? esc(r.loanAsset ? 'A000' + r.loanAsset : 'Yes') : 'None'}</span></div>
+    </div>
+    <div class="progress" role="progressbar" aria-label="Form progress" aria-valuemin="0" aria-valuemax="${st.length}" aria-valuenow="${done}"><span style="width:${(done / st.length) * 100}%"></span></div>
+    ${next ? `<button type="button" class="progress-label" data-act="next-step" data-step-target="${next.key}">${done} of ${st.length} done · Next: <strong>${next.label}</strong></button>`
+      : `<div class="progress-label">All ${st.length} steps done</div>`}`;
+}
+
+function updateTag() {
+  const tag = $('#tag');
+  if (!tag || !current) return;
+  tag.innerHTML = tagHTML(current);
+  for (const s of steps(current)) $(`[data-step="${s.key}"]`)?.classList.toggle('is-done', s.done);
+}
+
 function sectionDetails(r) {
-  return `<section><h2 class="group-header">Student and device</h2><div class="group">
-    <label class="row field" for="f-name"><span class="row-label">Student name</span>
+  return `<section>${secHead('details', ICON.person, 'Student and device')}<div class="group">
+    <label class="row field" for="f-name"><span class="row-label">Student</span>
       <input id="f-name" data-f="studentName" value="${esc(r.studentName)}" placeholder="Full name" autocapitalize="words" autocomplete="off" enterkeyhint="next"></label>
-    <label class="row field" for="f-asset"><span class="row-label">Asset number</span><span class="prefix" aria-hidden="true">A000</span>
-      <input id="f-asset" data-f="asset" value="${esc(r.asset)}" inputmode="numeric" pattern="[0-9]*" placeholder="1234" autocomplete="off" class="mono" aria-describedby="asset-hint" enterkeyhint="next"></label>
-    <div class="row field"><label class="row-label" for="f-serial">Serial number</label>
+    <div class="row field"><label class="row-label" for="f-asset">Asset no.</label><span class="prefix" aria-hidden="true">A000</span>
+      <input id="f-asset" data-f="asset" value="${esc(r.asset)}" inputmode="numeric" pattern="[0-9]*" placeholder="1234" autocomplete="off" class="mono" enterkeyhint="next">
+      <button type="button" class="scan-btn" data-act="scan" data-mode="asset" aria-label="Scan asset label with the camera">${ICON.scan}</button></div>
+    <div class="row field"><label class="row-label" for="f-serial">Serial no.</label>
       <input id="f-serial" data-f="serial" value="${esc(r.serial)}" placeholder="C02XXXXXXXXX" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" class="mono" enterkeyhint="done">
-      <button type="button" class="icon-btn tinted" data-act="scan" aria-label="Scan serial number with the camera">${ICON.scan}</button></div>
+      <button type="button" class="scan-btn" data-act="scan" data-mode="serial" aria-label="Scan serial number with the camera">${ICON.scan}</button></div>
     <label class="row" for="f-loan-switch"><span class="grow">Loan device given</span>
       <input id="f-loan-switch" type="checkbox" role="switch" class="switch" data-fb="loan" ${r.loan ? 'checked' : ''}></label>
     ${r.loan ? `<label class="row field" for="f-loan"><span class="row-label">Loan asset</span><span class="prefix" aria-hidden="true">A000</span>
       <input id="f-loan" data-f="loanAsset" value="${esc(r.loanAsset)}" inputmode="numeric" pattern="[0-9]*" placeholder="1234" autocomplete="off" class="mono" aria-label="Loan asset number after A000"></label>` : ''}
-  </div><p class="group-footer" id="asset-hint">Type only the digits after A000. Tip: on iPhone, tap and hold the serial field and choose Scan Text.</p></section>`;
+  </div><p class="group-footer">Type only the digits after A000, or tap ${ICON.scan.replace('<svg', '<svg class="inline-icon"')} to scan with the camera.</p></section>`;
 }
 
 function sectionChecklist(r) {
-  return `<section><h2 class="group-header">Return checklist</h2><div class="group">
-    <label class="row" for="f-findmy"><span class="grow">Find My removed</span>
+  const opts = [['yes', 'Returned'], ['no', 'Missing']];
+  return `<section>${secHead('checklist', ICON.list, 'Return checklist')}<div class="group">
+    <label class="row" for="f-findmy"><span class="grow">Find My removed<span class="row-hint">Unlinked from the student’s account</span></span>
       <input id="f-findmy" type="checkbox" role="switch" class="switch" data-fb="findMy" ${r.findMy ? 'checked' : ''}></label>
-    <div class="row"><span class="grow" id="l-cable">Charging cable returned</span>${seg('cable', [['yes', 'Yes'], ['no', 'No']], r.cable, 'l-cable')}</div>
+    <div class="row"><span class="grow" id="l-cable">Charging cable</span>${seg('cable', opts, r.cable, 'l-cable')}</div>
     ${r.cable === 'no' ? moneyField('Cable price', 'cablePrice', r.cablePrice, 'f-cable-price') : ''}
-    <div class="row"><span class="grow" id="l-adapter">Power adapter returned</span>${seg('adapter', [['yes', 'Yes'], ['no', 'No']], r.adapter, 'l-adapter')}</div>
+    <div class="row"><span class="grow" id="l-adapter">Power adapter</span>${seg('adapter', opts, r.adapter, 'l-adapter')}</div>
     ${r.adapter === 'no' ? moneyField('Adapter price', 'adapterPrice', r.adapterPrice, 'f-adapter-price') : ''}
-  </div><p class="group-footer">Find My removed means the device is unlinked from the student’s account.</p></section>`;
+  </div></section>`;
 }
 
 function sectionCondition(r) {
-  return `<section><h2 class="group-header" id="l-cond">Laptop condition</h2><div class="group">
-    <div class="row">${seg('condition', [['good', 'Good'], ['damaged', 'Damaged'], ['review', 'Under review']], r.condition, 'l-cond', true)}</div>
-  </div></section>`;
+  return `<section>${secHead('condition', ICON.shield, '<span id="l-cond">Laptop condition</span>')}
+    <div class="cond-grid" role="radiogroup" aria-labelledby="l-cond">
+      ${Object.entries(CONDITION).map(([k, t]) => `<button type="button" role="radio" aria-checked="${r.condition === k}" data-seg="condition" data-val="${k}" class="cond-card cond-${k}">
+        <i class="dot cond-${k}" aria-hidden="true"></i><span>${t}</span></button>`).join('')}
+    </div></section>`;
 }
 
 function sectionDamage(r) {
   if (r.condition === 'good') return '';
-  return `<section><h2 class="group-header">Laptop damage</h2><div class="group">
-    ${DAMAGE.map(([k, t]) => `<button type="button" class="row check" role="checkbox" aria-checked="${!!r.damage[k]}" data-dmg="${k}">
-      <span class="grow">${t}</span><span class="checkmark">${ICON.check}</span></button>`).join('')}
-    <div class="row"><textarea data-f="other" rows="3" aria-label="Other damage or comments" placeholder="Other damage or comments: screen, keyboard, casing, ports, hinges…">${esc(r.other)}</textarea></div>
-  </div></section>`;
+  return `<section>${secHead('damage', ICON.alert, 'Damage found')}
+    <div class="tile-grid">${DAMAGE.map(([k, t]) => `<button type="button" class="tile" role="checkbox" aria-checked="${!!r.damage[k]}" data-dmg="${k}">
+      <span class="tile-icon">${DAMAGE_ICON[k]}</span><span class="tile-label">${t}</span><span class="tile-check">${ICON.check}</span></button>`).join('')}</div>
+    <div class="group" style="margin-top:10px"><div class="row"><textarea data-f="other" rows="3" aria-label="Other damage or comments" placeholder="Other damage or comments: keyboard, casing, ports, hinges…">${esc(r.other)}</textarea></div></div>
+  </section>`;
 }
 
 function sectionPhotos(r) {
-  return `<section><h2 class="group-header">Photos</h2><div class="group"><div class="photo-grid">
+  return `<section>${secHead(r.condition === 'good' ? '' : 'photos', ICON.camera, 'Photos', r.photos.length ? `<span class="sec-count">${r.photos.length}</span>` : '')}
+    <div class="group"><div class="photo-grid">
     ${r.photos.map((p, i) => `<button type="button" class="thumb" data-act="photo" data-id="${p.id}" aria-label="Photo ${i + 1}${p.caption ? ': ' + esc(p.caption) : ''}">
       <img src="${objURL(p.blob)}" alt="">${p.caption ? `<span class="note-dot">${ICON.note}</span>` : ''}</button>`).join('')}
     <label class="thumb add">${ICON.camera}<span>Take photo</span><input type="file" accept="image/*" capture="environment" data-photo-input class="vh"></label>
-    <label class="thumb add">${ICON.photo}<span>From library</span><input type="file" accept="image/*" multiple data-photo-input class="vh"></label>
-  </div></div><p class="group-footer">${r.photos.length ? 'Tap a photo to add a note or remove it.' : 'Photograph each area of damage. Photos are saved in the PDF.'}</p></section>`;
+    <label class="thumb add">${ICON.photo}<span>Library</span><input type="file" accept="image/*" multiple data-photo-input class="vh"></label>
+  </div></div><p class="group-footer">${r.photos.length ? 'Tap a photo to add a note or remove it.' : 'Photograph each area of damage. Photos go into the PDF.'}</p></section>`;
 }
 
 function costBreakdown(r) {
   const t = totals(r);
-  if (t.manual) return `Final cost was changed by hand. The calculated amount is ${money(t.calculated)}.`;
+  if (t.manual) return `Changed by hand. Calculated amount: ${money(t.calculated)}.`;
   const parts = [`damage ${money(t.repair)}`];
-  if (r.cable === 'no') parts.push(`charging cable ${money(t.cable)}`);
-  if (r.adapter === 'no') parts.push(`power adapter ${money(t.adapter)}`);
-  return `Final cost is worked out for you: ${parts.join(' + ')}. Type over it if the final price is different.`;
+  if (r.cable === 'no') parts.push(`cable ${money(t.cable)}`);
+  if (r.adapter === 'no') parts.push(`adapter ${money(t.adapter)}`);
+  return `Worked out for you: ${parts.join(' + ')}. Type over it if the final price is different.`;
 }
 const finalShown = r => { const t = totals(r); return t.manual ? r.finalCost : (t.anything ? t.calculated.toFixed(2) : ''); };
 
 function sectionCosts(r) {
   const t = totals(r);
-  return `<section><h2 class="group-header">Costs</h2><div class="group">
+  return `<section>${secHead('costs', ICON.dollar, 'Costs')}<div class="group">
     ${moneyField('Possible cost', 'possibleCost', r.possibleCost, 'f-possible')}
-    <label class="row field" for="f-final"><span class="row-label"><strong>Final cost</strong></span><span class="prefix" aria-hidden="true">$</span>
-      <input id="f-final" data-f="finalCost" value="${esc(finalShown(r))}" inputmode="decimal" placeholder="0.00" autocomplete="off" class="mono total" aria-describedby="cost-hint"></label>
+    <label class="row field final-row" for="f-final"><span class="row-label">Final cost</span><span class="prefix" aria-hidden="true">$</span>
+      <input id="f-final" data-f="finalCost" value="${esc(finalShown(r))}" inputmode="decimal" placeholder="0.00" autocomplete="off" class="mono" aria-describedby="cost-hint"></label>
     <button type="button" class="row center" data-act="reset-final" id="reset-final"${t.manual ? '' : ' hidden'}>Use Calculated Amount</button>
   </div><p class="group-footer">Possible cost is the damage repair only. <span id="cost-hint" aria-live="polite">${esc(costBreakdown(r))}</span></p></section>`;
 }
@@ -271,7 +360,7 @@ function updateCosts(typingInFinal = false) {
 }
 
 function sectionTech(r) {
-  return `<section><h2 class="group-header">Technician</h2><div class="group">
+  return `<section>${secHead('', ICON.wrench, 'Technician')}<div class="group">
     <div class="row"><textarea data-f="recommendations" rows="3" aria-label="Technician’s recommendations" placeholder="Recommendations, e.g. replace top case, send for screen repair…">${esc(r.recommendations)}</textarea></div>
     <label class="row field" for="f-tech"><span class="row-label">Technician</span>
       <input id="f-tech" data-f="technician" value="${esc(r.technician)}" placeholder="Your name" autocapitalize="words" autocomplete="off"></label>
@@ -279,14 +368,14 @@ function sectionTech(r) {
 }
 
 function sectionSign(r) {
-  return `<section><h2 class="group-header">Student sign-off</h2><div class="group">
-    <div class="row"><p class="agreement" style="margin:0">${AGREEMENT}</p></div>
+  return `<section>${secHead('', ICON.pen, 'Student sign-off', '<span class="sec-optional">Optional</span>')}<div class="group">
+    <div class="row"><p class="agreement">${AGREEMENT}</p></div>
     ${r.signature
       ? `<div class="row"><img class="sig-preview" src="${r.signature}" alt="Student signature"></div>
          <div class="row"><span class="grow">Signed</span><span class="value">${fmtLong(r.signedAt)}</span></div>
          <button type="button" class="row center" data-act="sign">Sign Again</button>`
-      : `<button type="button" class="row center" data-act="sign">Add Student Signature</button>`}
-  </div><p class="group-footer">Optional if the student signs the printed form instead.</p></section>`;
+      : `<button type="button" class="row center" data-act="sign">${ICON.pen.replace('<svg', '<svg class="inline-icon"')}Add Student Signature</button>`}
+  </div><p class="group-footer">Skip this if the student signs the printed form.</p></section>`;
 }
 
 function renderReport(top = false) {
@@ -299,6 +388,7 @@ function renderReport(top = false) {
       <a class="back" href="#/">${ICON.back}<span>Returns</span></a>
       <span class="nav-title" id="nav-title">${esc(r.studentName || 'New Return')}</span><span></span></div></header>
     <main class="page with-toolbar">
+      <section class="tag-card" id="tag" aria-label="Return summary">${tagHTML(r)}</section>
       ${sectionDetails(r)}${sectionChecklist(r)}${sectionCondition(r)}${sectionDamage(r)}${sectionPhotos(r)}${sectionCosts(r)}${sectionTech(r)}${sectionSign(r)}
       <section style="margin-top:32px"><div class="group"><button type="button" class="row destructive" data-act="delete">Delete Return</button></div></section>
     </main>
@@ -306,12 +396,15 @@ function renderReport(top = false) {
       <button type="button" class="btn btn-gray" data-act="glpi">${ICON.copy}Copy for GLPI</button>
       <button type="button" class="btn btn-prominent" data-act="export">${ICON.share}Export</button>
     </div></footer>`;
+  for (const s of steps(r)) $(`[data-step="${s.key}"]`)?.classList.toggle('is-done', s.done);
   window.scrollTo(0, top ? 0 : y);
 }
 
 /* ---------- Events ---------- */
 app.addEventListener('input', e => {
-  const t = e.target, f = t.dataset.f;
+  const t = e.target;
+  if (t.id === 'search') { homeQuery = t.value; renderLists(); return; }
+  const f = t.dataset.f;
   if (!current || !f) return;
   let v = t.value;
   if (f === 'asset' || f === 'loanAsset') {
@@ -326,6 +419,7 @@ app.addEventListener('input', e => {
   current[f] = v;
   if (f === 'studentName') { $('#nav-title').textContent = v || 'New Return'; document.title = (v || 'New Return') + ' · Laptop Returns'; }
   if (/Price|Cost/.test(f)) updateCosts(f === 'finalCost');
+  updateTag();
   queueSave();
 });
 app.addEventListener('focusout', e => { if (current && e.target.id === 'f-final') updateCosts(); });
@@ -337,6 +431,7 @@ app.addEventListener('change', e => {
     current[t.dataset.fb] = t.checked;
     queueSave();
     if (t.dataset.fb === 'loan') { renderReport(); if (t.checked) $('#f-loan')?.focus(); else $('#f-loan-switch')?.focus(); }
+    else updateTag();
   }
   if (t.matches('[data-photo-input]')) { const files = [...t.files]; t.value = ''; addPhotos(files); }
 });
@@ -358,17 +453,19 @@ app.addEventListener('click', async e => {
     const k = b.dataset.dmg;
     current.damage[k] = !current.damage[k];
     b.setAttribute('aria-checked', current.damage[k]);
+    updateTag();
     queueSave();
     return;
   }
   switch (b.dataset.act) {
     case 'new': { const r = newReport(); await db.put(r); location.hash = '#/r/' + encodeURIComponent(r.id); break; }
     case 'settings': openSettings(); break;
-    case 'reset-final': current.finalCost = ''; queueSave(); updateCosts(); toast('Final cost recalculated'); break;
     case 'hide-hint': try { localStorage.setItem('laptop-returns.hint', '1'); } catch { /* ignore */ } b.closest('.hint').remove(); break;
-    case 'scan': $('#scanInput').click(); break;
+    case 'scan': openScanner(b.dataset.mode); break;
     case 'photo': openPhoto(b.dataset.id); break;
     case 'sign': openSignature(); break;
+    case 'next-step': $(`[data-step="${b.dataset.stepTarget}"]`)?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' }); break;
+    case 'reset-final': current.finalCost = ''; queueSave(); updateCosts(); updateTag(); toast('Final cost recalculated'); break;
     case 'glpi': copyText(glpiText(current)).then(ok => toast(ok ? 'Copied. Paste it into the GLPI ticket.' : 'Couldn’t copy on this device')); break;
     case 'export': exportReport(b); break;
     case 'delete': {
@@ -380,9 +477,9 @@ app.addEventListener('click', async e => {
 });
 
 $('#scanInput').addEventListener('change', e => {
-  const f = e.target.files[0];
+  const f = e.target.files[0], mode = e.target.dataset.mode || 'serial';
   e.target.value = '';
-  if (f && current) runScan(f);
+  if (f && current) runPhotoScan(f, mode);
 });
 
 /* ---------- Toast, sheets ---------- */
@@ -395,9 +492,9 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-function sheet(html, onClose) {
+function sheet(html, onClose, cls = 'sheet') {
   const d = document.createElement('dialog');
-  d.className = 'sheet';
+  d.className = cls;
   d.innerHTML = html;
   document.body.append(d);
   d.addEventListener('close', () => { d.remove(); onClose?.(d.returnValue); });
@@ -540,7 +637,7 @@ function openSignature() {
   };
 }
 
-/* ---------- Serial number scanning (offline after first use) ---------- */
+/* ---------- Text reading (OCR). Downloads once, then works offline. ---------- */
 const scripts = {};
 function loadScript(src) {
   return scripts[src] ||= new Promise((res, rej) => {
@@ -551,19 +648,33 @@ function loadScript(src) {
   });
 }
 
-let ocrWorker, ocrProgress = () => {};
+let ocrWorker, ocrWorkerLoading, ocrParams = '', ocrProgress = () => {};
 async function getOcr() {
   if (ocrWorker) return ocrWorker;
-  await loadScript(TESSERACT_URL);
-  ocrWorker = await Tesseract.createWorker('eng', 1, { logger: m => ocrProgress(m) });
-  await ocrWorker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:', tessedit_pageseg_mode: '11' });
-  return ocrWorker;
+  return ocrWorkerLoading ||= (async () => {
+    await loadScript(TESSERACT_URL);
+    ocrWorker = await Tesseract.createWorker('eng', 1, { logger: m => ocrProgress(m) });
+    return ocrWorker;
+  })().catch(e => { ocrWorkerLoading = null; throw e; });
+}
+async function ocr(image, mode, psm) {
+  const w = await getOcr();
+  const key = mode + psm;
+  if (ocrParams !== key) {
+    await w.setParameters({
+      tessedit_char_whitelist: mode === 'asset' ? 'A0123456789' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:',
+      tessedit_pageseg_mode: psm,
+    });
+    ocrParams = key;
+  }
+  const { data } = await w.recognize(image);
+  return data.text || '';
 }
 
 function serialCandidates(text) {
   const out = [];
   for (let tok of text.toUpperCase().split(/[^A-Z0-9]+/)) {
-    tok = tok.replace(/^(SERIAL|SER|SN|S)(?=[A-Z0-9]{10,12}$)/, '');
+    tok = tok.replace(/^(SERIAL(NO)?|SER|SN|S)(?=[A-Z0-9]{10,12}$)/, '');
     if (tok.length < 8 || tok.length > 14 || !/\d/.test(tok) || !/[A-Z]/.test(tok)) continue;
     tok = tok.replace(/O/g, '0').replace(/I/g, '1'); // Apple serials never use O or I
     if (!out.includes(tok)) out.push(tok);
@@ -571,54 +682,263 @@ function serialCandidates(text) {
   const score = s => (s.length === 10 || s.length === 12 ? 2 : 0) + (/^[A-Z]\d{2}/.test(s) ? 1 : 0);
   return out.sort((a, b) => score(b) - score(a)).slice(0, 6);
 }
+function assetCandidates(text) {
+  const out = [];
+  for (const m of text.toUpperCase().replace(/\s+/g, '').matchAll(/A0{3}(\d{1,7})/g)) if (!out.includes(m[1])) out.push(m[1]);
+  return out.slice(0, 6);
+}
+const candidatesFor = (mode, text) => (mode === 'asset' ? assetCandidates(text) : serialCandidates(text));
+const displayFor = (mode, v) => (mode === 'asset' ? 'A000' + v : v);
 
-async function runScan(file) {
+function applyScan(r, mode, v) {
+  const field = mode === 'asset' ? 'asset' : 'serial';
+  r[field] = v;
+  if (current === r) {
+    const f = $(mode === 'asset' ? '#f-asset' : '#f-serial');
+    if (f) f.value = v;
+    updateTag();
+    saveNow();
+  }
+  toast(`${mode === 'asset' ? 'Asset number' : 'Serial number'} added. Check it matches the label.`);
+}
+
+/* Contrast boost: greyscale, then stretch the darkest 2% to black and the lightest 2% to white.
+   Helps with the faint grey serial printed on aluminium. */
+function enhance(c) {
+  const x = c.getContext('2d', { willReadFrequently: true });
+  const im = x.getImageData(0, 0, c.width, c.height), d = im.data, hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0; d[i] = g; hist[g]++; }
+  const n = d.length / 4;
+  let lo = 0, hi = 255, acc = 0;
+  for (; lo < 255; lo++) { acc += hist[lo]; if (acc > n * 0.02) break; }
+  acc = 0;
+  for (; hi > 0; hi--) { acc += hist[hi]; if (acc > n * 0.02) break; }
+  const k = 255 / Math.max(1, hi - lo);
+  for (let i = 0; i < d.length; i += 4) { const v = Math.max(0, Math.min(255, (d[i] - lo) * k)); d[i] = d[i + 1] = d[i + 2] = v; }
+  x.putImageData(im, 0, 0);
+  return c;
+}
+
+/* Combine several live reads so one blurry frame's mistake gets outvoted.
+   Reads of the most common length are merged character by character; a result needs
+   at least 3 agreeing reads, and an answer already on screen is only replaced when
+   another one clearly beats it, so the suggestion doesn't jump around. */
+function consensus(reads, current) {
+  const byLen = new Map();
+  for (const r of reads) byLen.set(r.length, [...(byLen.get(r.length) || []), r]);
+  const group = [...byLen.values()].sort((a, b) => b.length - a.length)[0];
+  if (!group || group.length < 3) return current || null;
+  let out = '';
+  for (let i = 0; i < group[0].length; i++) {
+    const tally = {};
+    for (const r of group) tally[r[i]] = (tally[r[i]] || 0) + 1;
+    out += Object.entries(tally).sort((a, b) => b[1] - a[1])[0][0];
+  }
+  if (!current || current === out) return out;
+  const support = v => reads.filter(r => r === v).length;
+  return support(out) >= support(current) + 2 ? out : current;
+}
+
+/* ---------- Live camera scanner ---------- */
+async function openScanner(mode = 'serial') {
+  const input = $('#scanInput');
+  if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) { input.dataset.mode = mode; input.click(); return; }
   const r = current;
+  const label = mode === 'asset' ? 'asset number' : 'serial number';
+  const d = sheet(`
+    <div class="scan-stage"><video playsinline muted autoplay></video></div>
+    <div class="scan-mask"><div class="scan-box${mode === 'asset' ? ' asset' : ''}"><i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i><i class="scan-line"></i></div></div>
+    <div class="scan-top">
+      <button class="round-btn" data-close aria-label="Close scanner">${ICON.close}</button>
+      <div class="scan-title">Scan ${label}</div>
+      <button class="round-btn" data-torch aria-label="Torch" aria-pressed="false" hidden>${ICON.bolt}</button>
+    </div>
+    <p class="scan-hint">${mode === 'asset'
+      ? 'Fit the asset label inside the box.'
+      : 'Fit the serial number inside the box. Hold the phone about 15 cm away and use zoom. Getting too close makes it blurry.'}</p>
+    <div class="scan-bottom">
+      <div class="zoom-row" role="radiogroup" aria-label="Zoom"></div>
+      <div class="scan-result" aria-live="polite"><span class="scan-status">Starting camera…</span></div>
+      <div class="scan-actions">
+        <button class="text-btn" data-type>${ICON.keyboard}<span>Type</span></button>
+        <button class="shutter" data-shoot aria-label="Capture and read"><span></span></button>
+        <button class="text-btn" data-photo>${ICON.camera}<span>Photo</span></button>
+      </div>
+    </div>`, () => stop(), 'scanner');
+
+  const video = $('video', d), stage = $('.scan-stage', d), box = $('.scan-box', d);
+  const result = $('.scan-result', d), zoomRow = $('.zoom-row', d), torchBtn = $('[data-torch]', d);
+  let stream, track, running = true, frozen = false, digital = 1, busy = false;
+  let reads = [], best = null;
+  const seen = { clear: () => { reads = []; best = null; } };
+  const setStatus = (html) => { shown = ''; result.innerHTML = `<span class="scan-status">${html}</span>`; };
+
+  function stop() { running = false; ocrProgress = () => {}; stream?.getTracks().forEach(t => t.stop()); }
+  $('[data-close]', d).onclick = () => d.close();
+  $('[data-type]', d).onclick = () => { d.close(); setTimeout(() => $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus(), 50); };
+  $('[data-photo]', d).onclick = () => { input.dataset.mode = mode; input.click(); d.close(); };
+
+  let shown = '';
+  function showFound(list, final) {
+    if (!list.length) return;
+    const [top, ...rest] = list;
+    const key = (final ? 'F' : 'L') + top;
+    if (key === shown) return; // same answer; don't redraw under the user's finger
+    if (shown.slice(1) !== top) navigator.vibrate?.(20);
+    shown = key;
+    result.innerHTML = `<div class="found">
+      <span class="found-label">${final ? 'Found' : 'Looks like'}</span>
+      <span class="found-value mono">${esc(displayFor(mode, top))}</span>
+      <button class="btn btn-prominent found-use" data-use="${esc(top)}">Use</button></div>
+      ${rest.length ? `<div class="found-alt">${rest.map(v => `<button class="chip" data-use="${esc(v)}">${esc(displayFor(mode, v))}</button>`).join('')}</div>` : ''}
+      ${final ? '<button class="text-link" data-retake>Scan again</button>' : ''}`;
+  }
+  result.addEventListener('click', e => {
+    const u = e.target.closest('[data-use]');
+    if (u) { applyScan(r, mode, u.dataset.use); d.close(); return; }
+    if (e.target.closest('[data-retake]')) { frozen = false; video.play(); seen.clear(); setStatus('Looking for the ' + label + '…'); }
+  });
+
+  // Crop the part of the video under the guide box, at full camera resolution.
+  function grab(scaleTo = 1600) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw) return null;
+    const S = stage.getBoundingClientRect(), B = box.getBoundingClientRect();
+    const s = Math.max(S.width / vw, S.height / vh) * digital;
+    const ox = S.left + (S.width - vw * s) / 2, oy = S.top + (S.height - vh * s) / 2;
+    let sx = (B.left - ox) / s, sy = (B.top - oy) / s, sw = B.width / s, sh = B.height / s;
+    sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(vw - sx, sw); sh = Math.min(vh - sy, sh);
+    if (!(sw > 8 && sh > 4)) return null;
+    const k = Math.max(1, Math.min(3, scaleTo / sw));
+    const c = document.createElement('canvas');
+    c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    return enhance(c);
+  }
+
+  async function loop() {
+    if (!running) return;
+    if (!frozen && !busy && video.readyState >= 2) {
+      busy = true;
+      try {
+        const c = grab(1000);
+        if (c) {
+          const list = candidatesFor(mode, await ocr(c, mode, '6'));
+          if (running && !frozen && list.length) {
+            reads.push(list[0]);
+            if (reads.length > 10) reads.shift();
+            best = consensus(reads, best);
+            if (best) showFound([best], false);
+          }
+        }
+      } catch (e) {
+        console.error(e);
+        if (!ocrWorker) { // the text reader itself couldn't load; stop trying
+          if (running && !frozen) setStatus(navigator.onLine ? 'Couldn’t start the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
+          busy = false; return;
+        }
+      }
+      busy = false;
+    }
+    if (running) setTimeout(loop, 200);
+  }
+
+  $('[data-shoot]', d).onclick = async () => {
+    if (busy && !frozen) { /* let the live read finish */ }
+    const c = grab(2000);
+    if (!c) return;
+    frozen = true; video.pause();
+    setStatus('Reading…');
+    try {
+      let list = candidatesFor(mode, await ocr(c, mode, '6'));
+      if (!list.length) list = candidatesFor(mode, await ocr(c, mode, '11'));
+      if (!running) return;
+      if (list.length) showFound(list, true);
+      else result.innerHTML = `<span class="scan-status">Couldn’t read it. Move a little further away, zoom in, and keep it inside the box.</span><button class="text-link" data-retake>Try again</button>`;
+    } catch (e) { console.error(e); setStatus('Couldn’t read that. Tap Type to enter it.'); }
+  };
+
+  function setupZoom() {
+    const caps = track.getCapabilities?.() || {};
+    const levels = [1, 2, 3, 5];
+    const hw = caps.zoom && caps.zoom.max > 1;
+    const opts = hw ? levels.filter(z => z >= caps.zoom.min && z <= caps.zoom.max) : levels.slice(0, 3);
+    const apply = async z => {
+      if (hw) { try { await track.applyConstraints({ advanced: [{ zoom: z }] }); } catch { /* ignore */ } digital = 1; }
+      else { digital = z; video.style.transform = `scale(${z})`; }
+      $$('button', zoomRow).forEach(b => b.setAttribute('aria-checked', String(+b.dataset.z === z)));
+      seen.clear();
+    };
+    zoomRow.innerHTML = opts.map(z => `<button role="radio" aria-checked="false" data-z="${z}">${z}×</button>`).join('');
+    zoomRow.onclick = e => { const b = e.target.closest('[data-z]'); if (b) apply(+b.dataset.z); };
+    apply(mode === 'asset' ? 1 : Math.min(2, opts[opts.length - 1]));
+    if (caps.torch) {
+      torchBtn.hidden = false;
+      torchBtn.onclick = async () => {
+        const on = torchBtn.getAttribute('aria-pressed') !== 'true';
+        try { await track.applyConstraints({ advanced: [{ torch: on }] }); torchBtn.setAttribute('aria-pressed', String(on)); } catch { /* ignore */ }
+      };
+    }
+    if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  }
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    if (!running) { stream.getTracks().forEach(t => t.stop()); return; }
+    track = stream.getVideoTracks()[0];
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    setupZoom();
+    setStatus('Getting the text reader ready…');
+    ocrProgress = m => { if (/load|download|initial/i.test(m.status) && !frozen && running && !result.querySelector('.found')) setStatus('Getting the text reader ready… (first time only)'); };
+    getOcr().then(() => { if (running && !frozen && !result.querySelector('.found')) setStatus('Looking for the ' + label + '…'); }).catch(() => {});
+    loop();
+  } catch (e) {
+    console.error(e);
+    if (!running) return;
+    setStatus(e.name === 'NotAllowedError'
+      ? 'Camera access is off. Allow it in Settings → Safari → Camera, or use Photo.'
+      : 'Couldn’t start the camera. Use Photo or Type instead.');
+  }
+}
+
+/* Fallback: read a photo taken with the normal camera. */
+async function runPhotoScan(file, mode) {
+  const r = current;
+  const label = mode === 'asset' ? 'Asset Number' : 'Serial Number';
   const url = URL.createObjectURL(file);
   const d = sheet(`<div class="sheet-body">
-    <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>Scan Serial Number</h2><span></span></div>
-    <img class="scan-preview" src="${url}" alt="Photo of the serial number label">
-    <p class="scan-status" role="status">Reading the photo…</p><progress max="1" value="0"></progress>
+    <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>Read ${label}</h2><span></span></div>
+    <img class="scan-preview" src="${url}" alt="Photo of the label">
+    <p class="scan-status-sheet" role="status">Reading the photo…</p><progress max="1" value="0"></progress>
     <div class="chips"></div>
-    <p class="fine">For the best result, fill the photo with the serial number in good light. You can also type it, or tap and hold the field and choose Scan Text.</p>
   </div>`, () => { URL.revokeObjectURL(url); ocrProgress = () => {}; });
-  const status = $('.scan-status', d), bar = $('progress', d), chips = $('.chips', d);
+  const status = $('.scan-status-sheet', d), bar = $('progress', d), chips = $('.chips', d);
   $('[data-cancel]', d).onclick = () => d.close();
   ocrProgress = m => {
     if (m.status === 'recognizing text') { status.textContent = 'Reading the photo…'; bar.value = m.progress; }
     else if (/load|download/i.test(m.status)) status.textContent = 'Getting the text reader ready… (first time only)';
   };
   try {
-    const { blob } = await compressImage(file, 2000, 0.9);
-    const worker = await getOcr();
-    const { data } = await worker.recognize(blob);
+    const { blob } = await compressImage(file, 2400, 0.92);
+    const found = candidatesFor(mode, await ocr(blob, mode, '11'));
     if (!d.open) return;
     bar.remove();
-    const found = serialCandidates(data.text);
-    if (!found.length) { status.textContent = 'No serial number found. Try a closer photo, or type it in.'; return; }
-    status.textContent = found.length === 1 ? 'Is this the serial number?' : 'Tap the serial number:';
-    chips.innerHTML = found.map(s => `<button class="chip" data-v="${s}">${s}</button>`).join('');
-    chips.onclick = e => {
-      const b = e.target.closest('.chip');
-      if (!b) return;
-      r.serial = b.dataset.v;
-      if (current === r) { const f = $('#f-serial'); if (f) f.value = r.serial; saveNow(); }
-      d.close();
-      toast('Serial number added. Check it matches the label.');
-    };
+    if (!found.length) { status.textContent = 'Nothing found. Try the live scanner, or type it in.'; return; }
+    status.textContent = found.length === 1 ? 'Is this right?' : 'Tap the right one:';
+    chips.innerHTML = found.map(s => `<button class="chip" data-v="${esc(s)}">${esc(displayFor(mode, s))}</button>`).join('');
+    chips.onclick = e => { const b = e.target.closest('.chip'); if (b) { applyScan(r, mode, b.dataset.v); d.close(); } };
   } catch (e) {
     console.error(e);
     if (!d.open) return;
     bar.remove();
-    status.textContent = navigator.onLine
-      ? 'Couldn’t read the photo. Try again, or type the serial number.'
-      : 'The first scan needs internet to download the text reader. Type the serial number for now.';
+    status.textContent = navigator.onLine ? 'Couldn’t read the photo. Type it in instead.' : 'The first scan needs internet to download the text reader. Type it in for now.';
   }
 }
 
 /* ---------- GLPI text ---------- */
-function damageList(r) { return DAMAGE.filter(([k]) => r.damage[k]).map(([, t]) => t); }
-
 /* One-line description of the issue, e.g. "Cracked screen, corner dent. Hinge loose. Charging cable not returned." */
 function issueText(r) {
   const sentences = [];
@@ -702,7 +1022,6 @@ async function buildPdf(r) {
     });
   };
 
-  // Header
   font('bold', 18); doc.text('Laptop Return & Damage Report', M, y + 6);
   y += 11;
   font('normal', 10, muted);
@@ -762,7 +1081,6 @@ async function buildPdf(r) {
   if (r.signedAt) { font('normal', 10.5); doc.text(fmtLong(r.signedAt), M + 110, y - 2); }
   y += 8;
 
-  // Photos: two per page
   if (r.photos.length) {
     doc.addPage(); y = M;
     font('bold', 14); doc.text('Damage Photos', M, y + 5);
@@ -781,7 +1099,6 @@ async function buildPdf(r) {
     }
   }
 
-  // Footer on every page
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
     doc.setPage(i);
@@ -834,9 +1151,9 @@ function showReady(r, files) {
       <button class="btn ${canShare ? 'btn-gray' : 'btn-prominent'} btn-block" data-save>Save PDF</button>
       <button class="btn btn-gray btn-block" data-close>Done</button>
     </div>
-    ${canShare ? '<p class="fine" style="margin:16px 0 0">Choose Mail, then type who it goes to. The form details are filled in as the email text.</p>' : ''}
+    ${canShare ? '<p class="fine" style="margin:16px 0 0">Choose Mail, then type who it goes to. The GLPI summary is filled in as the email text.</p>' : ''}
   </div>`);
-  const markSent = async () => { r.exportedAt = new Date().toISOString(); if (current === r) await saveNow(); else await db.put(r); };
+  const markSent = async () => { r.exportedAt = new Date().toISOString(); if (current === r) { await saveNow(); updateTag(); } else await db.put(r); };
   $('[data-close]', d).onclick = () => d.close();
   $('[data-save]', d).onclick = () => {
     const a = document.createElement('a');
