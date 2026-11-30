@@ -734,8 +734,7 @@ const SCREEN_TIP = 'Laptop turns on? The serial is also in <strong>System Settin
 function focusForScan(mode) {
   const f = $(mode === 'asset' ? '#f-asset' : '#f-serial');
   if (!f) return;
-  f.focus();
-  f.select?.();
+  f.focus(); // no select(): with text selected iOS shows Cut/Copy instead of AutoFill
   showCoach(mode);
 }
 
@@ -747,7 +746,7 @@ function showCoach(mode) {
   const c = document.createElement('div');
   c.className = 'coach';
   c.setAttribute('role', 'status');
-  c.innerHTML = `<div class="coach-text">Tap the box again and choose <strong>Scan Text</strong>, then point at the ${what} and tap <strong>Insert</strong>.
+  c.innerHTML = `<div class="coach-text">Tap the box again, then <strong>AutoFill → Scan Text</strong>. Point at the ${what} and tap <strong>Insert</strong>.
       ${mode === 'serial' ? `<span class="coach-tip">${SCREEN_TIP}</span>` : ''}
       <button type="button" class="coach-link" data-act="app-scanner" data-mode="${mode}">Use the app’s scanner instead</button></div>
     <button type="button" class="icon-btn" data-act="hide-coach" aria-label="Hide">${ICON.close}</button>`;
@@ -767,7 +766,7 @@ function startLiveText(mode) {
     <p class="guide-intro">Your iPhone’s own text scanner is the most accurate way to read small serial numbers. It works offline.</p>
     <ol class="guide-steps">
       <li><span class="step-n">1</span><span>Tap <strong>Start</strong>, then tap the box again.</span></li>
-      <li><span class="step-n">2</span><span>Choose <strong>Scan Text</strong> ${ICON.scan.replace('<svg', '<svg class="inline-icon"')} from the menu that pops up.</span></li>
+      <li><span class="step-n">2</span><span>In the menu that pops up, tap <strong>AutoFill</strong>, then <strong>Scan Text</strong> ${ICON.scan.replace('<svg', '<svg class="inline-icon"')}. On older iPhones, Scan Text is right in the first menu.</span></li>
       <li><span class="step-n">3</span><span>Point at the ${what}. When it’s highlighted, tap <strong>Insert</strong>.</span></li>
     </ol>
     ${mode === 'serial' ? `<div class="guide-tip">${ICON.laptop}<p>${SCREEN_TIP}</p></div>` : ''}
