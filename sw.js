@@ -1,5 +1,8 @@
-// Offline support: keeps the app and the PDF maker on the phone after the first visit.
-const VERSION = 'laptop-returns-v5';
+// Offline support: keeps the app, the PDF maker and the text reader on the phone after first use.
+const VERSION = 'laptop-returns-v6';
+// Libraries are pinned to exact versions, so they live in their own cache that app updates
+// don't clear. That way the ~22 MB text reader is only ever downloaded once.
+const LIB_CACHE = 'laptop-returns-libs-v1';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
@@ -8,10 +11,10 @@ const LIBS = ['https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.
 
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
-    const cache = await caches.open(VERSION);
-    await cache.addAll(SHELL);
+    await (await caches.open(VERSION)).addAll(SHELL);
+    const libs = await caches.open(LIB_CACHE);
     await Promise.all(LIBS.map(async url => {
-      try { const res = await fetch(url, { mode: 'cors' }); if (res.ok) await cache.put(url, res); } catch { /* offline install */ }
+      try { if (!(await libs.match(url))) { const res = await fetch(url, { mode: 'cors' }); if (res.ok) await libs.put(url, res); } } catch { /* offline install */ }
     }));
     await self.skipWaiting();
   })());
@@ -19,7 +22,7 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
-    for (const key of await caches.keys()) if (key !== VERSION) await caches.delete(key);
+    for (const key of await caches.keys()) if (key !== VERSION && key !== LIB_CACHE) await caches.delete(key);
     await self.clients.claim();
   })());
 });
@@ -43,13 +46,13 @@ self.addEventListener('fetch', e => {
   }
 
   // Libraries from CDNs (PDF maker, text reader): cache first, they never change at a fixed version.
-  if (/cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|tessdata\.projectnaptha\.com/.test(url.host)) {
+  if (/cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net/.test(url.host)) {
     e.respondWith((async () => {
-      const cache = await caches.open(VERSION);
+      const cache = await caches.open(LIB_CACHE);
       const cached = await cache.match(req);
       if (cached) return cached;
       const res = await fetch(req);
-      if (res.ok || res.type === 'opaque') cache.put(req, res.clone());
+      if (res.ok) cache.put(req, res.clone());
       return res;
     })());
   }

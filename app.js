@@ -4,7 +4,6 @@
    data only leaves the phone when you export and send it yourself. */
 
 const JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
-const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 
 const DAMAGE = [['bezel', 'Bezel cracks'], ['trackpad', 'Cracked trackpad'], ['screen', 'Cracked screen'], ['dent', 'Corner dent']];
 const CONDITION = { good: 'Good', damaged: 'Damaged', review: 'Under review' };
@@ -407,16 +406,17 @@ app.addEventListener('input', e => {
   const f = t.dataset.f;
   if (!current || !f) return;
   let v = t.value;
+  // Text that arrives in one go (Scan Text, AutoFill, paste) gets the smart clean-up so only the
+  // number is kept. Normal typing, one character at a time, is left alone apart from capitals.
+  const bulk = v.length - String(current[f] ?? '').length > 1;
   if (f === 'asset' || f === 'loanAsset') {
-    // Scan Text may insert the whole label, e.g. "Asset A0004521": keep just the digits after A000.
-    const m = v.match(/A\s*0{3}\s*(\d+)/i);
-    const clean = m ? m[1] : v.replace(/^A0*/i, '').replace(/\D/g, '');
+    const clean = bulk ? cleanAsset(v) : v.replace(/^A0*/i, '').replace(/\D/g, '');
+    if (bulk && !clean) toast('No A000 number found in that. Try scanning again or type it.');
     if (clean !== v) t.value = clean;
     v = clean;
   } else if (f === 'serial') {
-    // Scan Text may insert extra words, e.g. "Serial No. C02ZK8RTMD6M": keep just the serial.
-    if (/\s/.test(v.trim()) || v.length > 14) { const c = serialCandidates(v); if (c.length) v = t.value = c[0]; }
-    const clean = v.toUpperCase().replace(/\s+/g, '');
+    const clean = bulk ? cleanSerial(v) : v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (bulk && !clean) toast('No serial number found in that. Try scanning again or type it.');
     if (clean !== v) { const pos = t.selectionStart; t.value = clean; try { t.setSelectionRange(pos, pos); } catch { /* ignore */ } }
     v = clean;
   }
@@ -482,11 +482,6 @@ app.addEventListener('click', async e => {
   }
 });
 
-$('#scanInput').addEventListener('change', e => {
-  const f = e.target.files[0], mode = e.target.dataset.mode || 'serial';
-  e.target.value = '';
-  if (f && current) runPhotoScan(f, mode);
-});
 
 /* ---------- Toast, sheets ---------- */
 let toastTimer;
@@ -654,44 +649,163 @@ function loadScript(src) {
   });
 }
 
-let ocrWorker, ocrWorkerLoading, ocrParams = '', ocrProgress = () => {};
-async function getOcr() {
-  if (ocrWorker) return ocrWorker;
-  return ocrWorkerLoading ||= (async () => {
-    await loadScript(TESSERACT_URL);
-    ocrWorker = await Tesseract.createWorker('eng', 1, { logger: m => ocrProgress(m) });
-    return ocrWorker;
-  })().catch(e => { ocrWorkerLoading = null; throw e; });
-}
-async function ocr(image, mode, psm) {
-  const w = await getOcr();
-  const key = mode + psm;
-  if (ocrParams !== key) {
-    await w.setParameters({
-      tessedit_char_whitelist: mode === 'asset' ? 'A0123456789' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:',
-      tessedit_pageseg_mode: psm,
-    });
-    ocrParams = key;
+/* PaddleOCR (PP-OCRv4 text recognition) running in the browser through ONNX Runtime.
+   It's a modern AI reader, far better than older engines at small text on real objects.
+   About 22 MB downloads the first time the scanner opens, then it's cached for offline use. */
+const ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+const PADDLE_BASE = 'https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets/';
+let paddle, paddleLoading;
+
+async function fetchWithProgress(url, onProgress) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Download failed: ' + url);
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  // The size header can be the compressed size, so it's only used for a rough progress figure.
+  const total = +res.headers.get('content-length') || 11e6;
+  const reader = res.body.getReader(), chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    onProgress?.(Math.min(0.99, got / total));
   }
-  const { data } = await w.recognize(image);
-  return data.text || '';
+  const out = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
 }
 
-function serialCandidates(text) {
-  const out = [];
-  for (let tok of text.toUpperCase().split(/[^A-Z0-9]+/)) {
-    tok = tok.replace(/^(SERIAL(NO)?|SER|SN|S)(?=[A-Z0-9]{10,12}$)/, '');
-    if (tok.length < 8 || tok.length > 14 || !/\d/.test(tok) || !/[A-Z]/.test(tok)) continue;
-    tok = tok.replace(/O/g, '0').replace(/I/g, '1'); // Apple serials never use O or I
-    if (!out.includes(tok)) out.push(tok);
+function getPaddle(onProgress) {
+  if (paddle) return Promise.resolve(paddle);
+  return paddleLoading ||= (async () => {
+    await loadScript(ORT_BASE + 'ort.wasm.min.js');
+    ort.env.wasm.wasmPaths = ORT_BASE;
+    ort.env.wasm.numThreads = 1;
+    const [model, keys] = await Promise.all([
+      fetchWithProgress(PADDLE_BASE + 'ch_PP-OCRv4_rec_infer.onnx', onProgress),
+      fetch(PADDLE_BASE + 'ppocr_keys_v1.txt').then(r => r.text()),
+    ]);
+    const session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'] });
+    const lines = keys.split(/\r?\n/);
+    if (lines[lines.length - 1] === '') lines.pop();
+    paddle = { session, dict: ['', ...lines, ' '] }; // index 0 = CTC blank, last = space
+    return paddle;
+  })().catch(e => { paddleLoading = null; throw e; });
+}
+
+/* Read one line of text from a canvas. */
+async function readLine(canvas) {
+  const { session, dict } = await getPaddle();
+  const H = 48, W = Math.min(960, Math.max(16, Math.round(canvas.width * H / canvas.height)));
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(canvas, 0, 0, W, H);
+  const d = x.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) { f[i] = d[i * 4] / 127.5 - 1; f[n + i] = d[i * 4 + 1] / 127.5 - 1; f[2 * n + i] = d[i * 4 + 2] / 127.5 - 1; }
+  const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, W]) });
+  const o = out[session.outputNames[0]], [, T, C] = o.dims;
+  let s = '', prev = 0;
+  for (let t = 0; t < T; t++) {
+    let best = 0, bv = -Infinity;
+    for (let k = 0; k < C; k++) { const v = o.data[t * C + k]; if (v > bv) { bv = v; best = k; } }
+    if (best !== prev && best !== 0) s += dict[best];
+    prev = best;
   }
-  const score = s => (s.length === 10 || s.length === 12 ? 2 : 0) + (/^[A-Z]\d{2}/.test(s) ? 1 : 0);
-  return out.sort((a, b) => score(b) - score(a)).slice(0, 6);
+  return s;
+}
+
+/* Split a crop into separate text lines (the recogniser reads one line at a time),
+   using the amount of dark "ink" in each pixel row. */
+function splitLines(c) {
+  const w = c.width, h = c.height;
+  const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  const g = new Uint8Array(w * h), hist = new Uint32Array(256);
+  for (let i = 0; i < w * h; i++) { g[i] = d[i * 4]; hist[g[i]]++; }
+  let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let sB = 0, wB = 0, bestVar = 0, th = 128;
+  for (let t = 0; t < 256; t++) { // Otsu threshold
+    wB += hist[t]; if (!wB) continue;
+    const wF = w * h - wB; if (!wF) break;
+    sB += t * hist[t];
+    const v = wB * wF * ((sB / wB) - ((sum - sB) / wF)) ** 2;
+    if (v > bestVar) { bestVar = v; th = t; }
+  }
+  let dark = 0; for (let i = 0; i < g.length; i++) if (g[i] <= th) dark++;
+  const inkIsDark = dark < g.length / 2; // text is the minority colour
+  const ink = i => (inkIsDark ? g[i] <= th : g[i] > th);
+  const rows = new Float32Array(h);
+  for (let y = 0; y < h; y++) { let n = 0; for (let xx = 0; xx < w; xx++) if (ink(y * w + xx)) n++; rows[y] = n / w; }
+  const bands = [];
+  let start = -1;
+  for (let y = 0; y <= h; y++) {
+    const on = y < h && rows[y] > 0.015;
+    if (on && start < 0) start = y;
+    if (!on && start >= 0) {
+      const last = bands[bands.length - 1];
+      if (last && start - last.y1 <= Math.max(2, h * 0.02)) last.y1 = y; else bands.push({ y0: start, y1: y });
+      start = -1;
+    }
+  }
+  const lines = bands.filter(b => b.y1 - b.y0 >= Math.max(6, h * 0.08)).slice(0, 4).map(b => {
+    const bh = b.y1 - b.y0, pad = Math.round(bh * 0.35);
+    const y0 = Math.max(0, b.y0 - pad), y1 = Math.min(h, b.y1 + pad);
+    let x0 = w, x1 = 0;
+    for (let y = b.y0; y < b.y1; y++) for (let xx = 0; xx < w; xx++) if (ink(y * w + xx)) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; }
+    x0 = Math.max(0, x0 - bh); x1 = Math.min(w, x1 + bh);
+    if (x1 <= x0) { x0 = 0; x1 = w; }
+    const lc = document.createElement('canvas');
+    lc.width = x1 - x0; lc.height = y1 - y0;
+    lc.getContext('2d').drawImage(c, x0, y0, lc.width, lc.height, 0, 0, lc.width, lc.height);
+    return lc;
+  });
+  return lines.length ? lines : [c];
+}
+
+async function readText(canvas) {
+  const out = [];
+  for (const line of splitLines(canvas)) out.push(await readLine(line));
+  // If line splitting found nothing useful, try the whole crop as one line.
+  if (!out.some(t => /\d/.test(t))) out.push(await readLine(canvas));
+  return out.join('\n');
+}
+
+/* ---------- Smart clean-up: keep only the serial / asset number ----------
+   Apple serials are 10 or 12 capital letters and digits, and never contain O or I.
+   Anything with lowercase letters is a word ("Serial", "No.", or a fragment like "iral"). */
+function serialCandidates(text) {
+  const found = [];
+  for (let tok of String(text).split(/[^A-Za-z0-9]+/)) {
+    if (!tok) continue;
+    tok = tok.replace(/^.*[a-z]/, ''); // drop a word glued to the front: "Serial", "iral", "SerialNo"
+    tok = tok.replace(/^(SERIALNUMBER|SERIALNO|SERIAL|SN|NO)(?=[A-Z0-9]{10,12}$)/, '');
+    tok = tok.replace(/O/g, '0').replace(/I/g, '1');
+    if (tok.length < 8 || tok.length > 14 || !/\d/.test(tok)) continue;
+    if (!found.includes(tok)) found.push(tok);
+  }
+  const score = s => (s.length === 12 || s.length === 10 ? 4 : 0) + (/[A-Z]/.test(s) ? 2 : 0) + (/^[A-Z]/.test(s) ? 1 : 0);
+  return found.sort((a, b) => score(b) - score(a)).slice(0, 4);
 }
 function assetCandidates(text) {
   const out = [];
-  for (const m of text.toUpperCase().replace(/\s+/g, '').matchAll(/A0{3}(\d{1,7})/g)) if (!out.includes(m[1])) out.push(m[1]);
-  return out.slice(0, 6);
+  const s = String(text).toUpperCase().replace(/A[\s0O]{3,}/g, m => m.replace(/O/g, '0')); // OCR often reads 0 as O
+  for (const m of s.matchAll(/A\s*0\s*0\s*0\s*(\d(?:\s?\d){0,7})/g)) {
+    const v = m[1].replace(/\s/g, '');
+    if (!out.includes(v)) out.push(v);
+  }
+  return out.slice(0, 4);
+}
+/* For text pasted or inserted all at once (Scan Text, AutoFill, paste). */
+function cleanSerial(raw) {
+  const c = serialCandidates(raw);
+  return c.length ? c[0] : ''; // no proper serial in it: insert nothing rather than junk
+}
+function cleanAsset(raw) {
+  const c = assetCandidates(raw);
+  if (c.length) return c[0];
+  const digits = String(raw).match(/\d{2,}/g);
+  return digits ? digits.sort((a, b) => b.length - a.length)[0].replace(/^0+(?=\d{3})/, '') : '';
 }
 const candidatesFor = (mode, text) => (mode === 'asset' ? assetCandidates(text) : serialCandidates(text));
 const displayFor = (mode, v) => (mode === 'asset' ? 'A000' + v : v);
@@ -792,7 +906,7 @@ function consensus(reads, current) {
   const byLen = new Map();
   for (const r of reads) byLen.set(r.length, [...(byLen.get(r.length) || []), r]);
   const group = [...byLen.values()].sort((a, b) => b.length - a.length)[0];
-  if (!group || group.length < 3) return current || null;
+  if (!group || group.length < 2) return current || null;
   let out = '';
   for (let i = 0; i < group[0].length; i++) {
     const tally = {};
@@ -806,8 +920,11 @@ function consensus(reads, current) {
 
 /* ---------- Live camera scanner ---------- */
 async function openScanner(mode = 'serial') {
-  const input = $('#scanInput');
-  if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) { input.dataset.mode = mode; input.click(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
+    $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus();
+    toast('The camera isn’t available here. Type the number instead.');
+    return;
+  }
   const r = current;
   const label = mode === 'asset' ? 'asset number' : 'serial number';
   const d = sheet(`
@@ -827,7 +944,7 @@ async function openScanner(mode = 'serial') {
       <div class="scan-actions">
         <button class="text-btn" data-type>${ICON.keyboard}<span>Type</span></button>
         <button class="shutter" data-shoot aria-label="Capture and read"><span></span></button>
-        <button class="text-btn" data-photo>${ICON.camera}<span>Photo</span></button>
+        <span></span>
       </div>
     </div>`, () => stop(), 'scanner');
 
@@ -838,10 +955,9 @@ async function openScanner(mode = 'serial') {
   const seen = { clear: () => { reads = []; best = null; } };
   const setStatus = (html) => { shown = ''; result.innerHTML = `<span class="scan-status">${html}</span>`; };
 
-  function stop() { running = false; ocrProgress = () => {}; stream?.getTracks().forEach(t => t.stop()); }
+  function stop() { running = false; stream?.getTracks().forEach(t => t.stop()); }
   $('[data-close]', d).onclick = () => d.close();
   $('[data-type]', d).onclick = () => { d.close(); setTimeout(() => $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus(), 50); };
-  $('[data-photo]', d).onclick = () => { input.dataset.mode = mode; input.click(); d.close(); };
 
   let shown = '';
   function showFound(list, final) {
@@ -890,7 +1006,7 @@ async function openScanner(mode = 'serial') {
       try {
         const c = grab(1000);
         if (c) {
-          const list = candidatesFor(mode, await ocr(c, mode, '6'));
+          const list = candidatesFor(mode, await readText(c));
           if (running && !frozen && list.length) {
             reads.push(list[0]);
             if (reads.length > 10) reads.shift();
@@ -900,7 +1016,7 @@ async function openScanner(mode = 'serial') {
         }
       } catch (e) {
         console.error(e);
-        if (!ocrWorker) { // the text reader itself couldn't load; stop trying
+        if (!paddle) { // the text reader itself couldn't load; stop trying
           if (running && !frozen) setStatus(navigator.onLine ? 'Couldn’t start the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
           busy = false; return;
         }
@@ -917,8 +1033,7 @@ async function openScanner(mode = 'serial') {
     frozen = true; video.pause();
     setStatus('Reading…');
     try {
-      let list = candidatesFor(mode, await ocr(c, mode, '6'));
-      if (!list.length) list = candidatesFor(mode, await ocr(c, mode, '11'));
+      const list = candidatesFor(mode, await readText(c));
       if (!running) return;
       if (list.length) showFound(list, true);
       else result.innerHTML = `<span class="scan-status">Couldn’t read it. Move a little further away, zoom in, and keep it inside the box.</span><button class="text-link" data-retake>Try again</button>`;
@@ -956,50 +1071,25 @@ async function openScanner(mode = 'serial') {
     video.srcObject = stream;
     await video.play().catch(() => {});
     setupZoom();
-    setStatus('Getting the text reader ready…');
-    ocrProgress = m => { if (/load|download|initial/i.test(m.status) && !frozen && running && !result.querySelector('.found')) setStatus('Getting the text reader ready… (first time only)'); };
-    getOcr().then(() => { if (running && !frozen && !result.querySelector('.found')) setStatus('Looking for the ' + label + '…'); }).catch(() => {});
+    if (!paddle) {
+      setStatus('Getting the text reader ready…');
+      try {
+        await getPaddle(p => { if (running) setStatus(`Downloading the text reader… ${Math.round(p * 100)}%<br><small>About 22 MB, first time only. After this it works offline.</small>`); });
+      } catch (e) {
+        console.error(e);
+        if (running) setStatus(navigator.onLine ? 'Couldn’t load the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
+        return;
+      }
+    }
+    if (!running) return;
+    setStatus('Looking for the ' + label + '…');
     loop();
   } catch (e) {
     console.error(e);
     if (!running) return;
     setStatus(e.name === 'NotAllowedError'
-      ? 'Camera access is off. Allow it in Settings → Safari → Camera, or use Photo.'
-      : 'Couldn’t start the camera. Use Photo or Type instead.');
-  }
-}
-
-/* Fallback: read a photo taken with the normal camera. */
-async function runPhotoScan(file, mode) {
-  const r = current;
-  const label = mode === 'asset' ? 'Asset Number' : 'Serial Number';
-  const url = URL.createObjectURL(file);
-  const d = sheet(`<div class="sheet-body">
-    <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>Read ${label}</h2><span></span></div>
-    <img class="scan-preview" src="${url}" alt="Photo of the label">
-    <p class="scan-status-sheet" role="status">Reading the photo…</p><progress max="1" value="0"></progress>
-    <div class="chips"></div>
-  </div>`, () => { URL.revokeObjectURL(url); ocrProgress = () => {}; });
-  const status = $('.scan-status-sheet', d), bar = $('progress', d), chips = $('.chips', d);
-  $('[data-cancel]', d).onclick = () => d.close();
-  ocrProgress = m => {
-    if (m.status === 'recognizing text') { status.textContent = 'Reading the photo…'; bar.value = m.progress; }
-    else if (/load|download/i.test(m.status)) status.textContent = 'Getting the text reader ready… (first time only)';
-  };
-  try {
-    const { blob } = await compressImage(file, 2400, 0.92);
-    const found = candidatesFor(mode, await ocr(blob, mode, '11'));
-    if (!d.open) return;
-    bar.remove();
-    if (!found.length) { status.textContent = 'Nothing found. Try the live scanner, or type it in.'; return; }
-    status.textContent = found.length === 1 ? 'Is this right?' : 'Tap the right one:';
-    chips.innerHTML = found.map(s => `<button class="chip" data-v="${esc(s)}">${esc(displayFor(mode, s))}</button>`).join('');
-    chips.onclick = e => { const b = e.target.closest('.chip'); if (b) { applyScan(r, mode, b.dataset.v); d.close(); } };
-  } catch (e) {
-    console.error(e);
-    if (!d.open) return;
-    bar.remove();
-    status.textContent = navigator.onLine ? 'Couldn’t read the photo. Type it in instead.' : 'The first scan needs internet to download the text reader. Type it in for now.';
+      ? 'Camera access is off. Allow it in Settings → Safari → Camera, or tap Type.'
+      : 'Couldn’t start the camera. Tap Type to enter it.');
   }
 }
 
