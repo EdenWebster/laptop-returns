@@ -1,5 +1,5 @@
 // Offline support: keeps the app and the PDF maker on the phone after the first visit.
-const VERSION = 'laptop-returns-v3';
+const VERSION = 'laptop-returns-v4';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',

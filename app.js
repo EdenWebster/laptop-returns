@@ -260,7 +260,7 @@ function tagHTML(r) {
     <div class="tag-name">${esc(r.studentName || 'New return')}</div>
     <div class="tag-ids mono"><span>${esc(assetId(r) || 'A000 ––––')}</span><span class="sep" aria-hidden="true"></span><span>${esc(r.serial || 'Serial –')}</span></div>
     <div class="tag-stats">
-      <div><span class="stat-label">Condition</span><span class="stat-value"><i class="dot cond-${condClass(r)}" aria-hidden="true"></i>${esc(CONDITION[r.condition] || 'Not assessed')}</span></div>
+      <div><span class="stat-label">Condition</span><span class="stat-value"><i class="dot cond-${condClass(r)}" aria-hidden="true"></i>${esc(CONDITION[r.condition] || 'Not set')}</span></div>
       <div><span class="stat-label">Final cost</span><span class="stat-value mono">${t.manual || t.anything ? money(t.final) : '—'}</span></div>
       <div><span class="stat-label">Loan</span><span class="stat-value mono">${r.loan ? esc(r.loanAsset ? 'A000' + r.loanAsset : 'Yes') : 'None'}</span></div>
     </div>
@@ -408,10 +408,14 @@ app.addEventListener('input', e => {
   if (!current || !f) return;
   let v = t.value;
   if (f === 'asset' || f === 'loanAsset') {
-    const clean = v.replace(/^A0*/i, '').replace(/\D/g, '');
+    // Scan Text may insert the whole label, e.g. "Asset A0004521": keep just the digits after A000.
+    const m = v.match(/A\s*0{3}\s*(\d+)/i);
+    const clean = m ? m[1] : v.replace(/^A0*/i, '').replace(/\D/g, '');
     if (clean !== v) t.value = clean;
     v = clean;
   } else if (f === 'serial') {
+    // Scan Text may insert extra words, e.g. "Serial No. C02ZK8RTMD6M": keep just the serial.
+    if (/\s/.test(v.trim()) || v.length > 14) { const c = serialCandidates(v); if (c.length) v = t.value = c[0]; }
     const clean = v.toUpperCase().replace(/\s+/g, '');
     if (clean !== v) { const pos = t.selectionStart; t.value = clean; try { t.setSelectionRange(pos, pos); } catch { /* ignore */ } }
     v = clean;
@@ -461,7 +465,9 @@ app.addEventListener('click', async e => {
     case 'new': { const r = newReport(); await db.put(r); location.hash = '#/r/' + encodeURIComponent(r.id); break; }
     case 'settings': openSettings(); break;
     case 'hide-hint': try { localStorage.setItem('laptop-returns.hint', '1'); } catch { /* ignore */ } b.closest('.hint').remove(); break;
-    case 'scan': openScanner(b.dataset.mode); break;
+    case 'scan': isIOS ? startLiveText(b.dataset.mode) : openScanner(b.dataset.mode); break;
+    case 'app-scanner': hideCoach(); openScanner(b.dataset.mode); break;
+    case 'hide-coach': hideCoach(); break;
     case 'photo': openPhoto(b.dataset.id); break;
     case 'sign': openSignature(); break;
     case 'next-step': $(`[data-step="${b.dataset.stepTarget}"]`)?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' }); break;
@@ -719,6 +725,66 @@ function enhance(c) {
   return c;
 }
 
+/* ---------- iPhone: Apple's built-in Scan Text (Live Text) ----------
+   A web page can't open Scan Text itself, but it appears when you tap an empty, focused text field.
+   So the scan button focuses the field and shows what to tap next. Apple's reader is far more
+   accurate on tiny engraved serials than anything that runs inside a web page. */
+const SCREEN_TIP = 'Laptop turns on? The serial is also in <strong>System Settings → General → About</strong>. Big, sharp text on screen is much easier to scan than the engraving.';
+
+function focusForScan(mode) {
+  const f = $(mode === 'asset' ? '#f-asset' : '#f-serial');
+  if (!f) return;
+  f.focus();
+  f.select?.();
+  showCoach(mode);
+}
+
+function showCoach(mode) {
+  hideCoach();
+  const row = $(mode === 'asset' ? '#f-asset' : '#f-serial')?.closest('.row');
+  if (!row) return;
+  const what = mode === 'asset' ? 'asset label' : 'serial number';
+  const c = document.createElement('div');
+  c.className = 'coach';
+  c.setAttribute('role', 'status');
+  c.innerHTML = `<div class="coach-text">Tap the box again and choose <strong>Scan Text</strong>, then point at the ${what} and tap <strong>Insert</strong>.
+      ${mode === 'serial' ? `<span class="coach-tip">${SCREEN_TIP}</span>` : ''}
+      <button type="button" class="coach-link" data-act="app-scanner" data-mode="${mode}">Use the app’s scanner instead</button></div>
+    <button type="button" class="icon-btn" data-act="hide-coach" aria-label="Hide">${ICON.close}</button>`;
+  row.after(c);
+  const field = $('input', row);
+  field.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== field && !c.matches(':hover')) hideCoach(); }, 300), { once: true });
+}
+function hideCoach() { $$('.coach').forEach(c => c.remove()); }
+
+function startLiveText(mode) {
+  let seenGuide = false;
+  try { seenGuide = localStorage.getItem('laptop-returns.livetext') === '1'; } catch { /* ignore */ }
+  if (seenGuide) { focusForScan(mode); return; }
+  const what = mode === 'asset' ? 'asset label' : 'serial number';
+  const d = sheet(`<div class="sheet-body">
+    <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>Scan with iPhone</h2><span></span></div>
+    <p class="guide-intro">Your iPhone’s own text scanner is the most accurate way to read small serial numbers. It works offline.</p>
+    <ol class="guide-steps">
+      <li><span class="step-n">1</span><span>Tap <strong>Start</strong>, then tap the box again.</span></li>
+      <li><span class="step-n">2</span><span>Choose <strong>Scan Text</strong> ${ICON.scan.replace('<svg', '<svg class="inline-icon"')} from the menu that pops up.</span></li>
+      <li><span class="step-n">3</span><span>Point at the ${what}. When it’s highlighted, tap <strong>Insert</strong>.</span></li>
+    </ol>
+    ${mode === 'serial' ? `<div class="guide-tip">${ICON.laptop}<p>${SCREEN_TIP}</p></div>` : ''}
+    <div class="sheet-actions" style="margin-top:18px">
+      <button class="btn btn-prominent btn-block" data-start>Start</button>
+      <button class="btn btn-gray btn-block" data-app>Use the App’s Scanner</button>
+    </div>
+  </div>`);
+  $('[data-cancel]', d).onclick = () => d.close();
+  $('[data-start]', d).onclick = () => {
+    try { localStorage.setItem('laptop-returns.livetext', '1'); } catch { /* ignore */ }
+    d.close();
+    focusForScan(mode); // must run inside the tap so iOS opens the keyboard
+  };
+  $('[data-app]', d).onclick = () => { d.close(); openScanner(mode); };
+}
+
 /* Combine several live reads so one blurry frame's mistake gets outvoted.
    Reads of the most common length are merged character by character; a result needs
    at least 3 agreeing reads, and an answer already on screen is only replaced when
@@ -755,7 +821,7 @@ async function openScanner(mode = 'serial') {
     </div>
     <p class="scan-hint">${mode === 'asset'
       ? 'Fit the asset label inside the box.'
-      : 'Fit the serial number inside the box. Hold the phone about 15 cm away and use zoom. Getting too close makes it blurry.'}</p>
+      : 'Fit the serial number inside the box. Hold the phone about 15 cm away and use zoom. Getting too close makes it blurry.<br><span class="scan-hint-tip">Laptop turns on? Scan the serial from System Settings → General → About instead. It’s much easier to read.</span>'}</p>
     <div class="scan-bottom">
       <div class="zoom-row" role="radiogroup" aria-label="Zoom"></div>
       <div class="scan-result" aria-live="polite"><span class="scan-status">Starting camera…</span></div>
