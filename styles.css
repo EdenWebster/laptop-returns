@@ -455,6 +455,7 @@ dialog.scanner::backdrop { background: #000; }
 .found-label { font-size: .706rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: #6C6C70; }
 .found-value { flex: 1; font-size: 1.18rem; font-weight: 700; letter-spacing: .06em; overflow-wrap: anywhere; }
 .found-use { min-height: 42px; padding: 0 18px; background: #0062CC; }
+.found-note { width: 100%; font-size: .82rem; font-weight: 600; color: #FFD60A; text-align: center; }
 .found-alt { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .found-alt .chip { background: rgba(255,255,255,.18); color: #fff; min-height: 38px; font-size: .82rem; }
 .text-link { background: none; border: 0; color: #8CC4FF; font-weight: 600; cursor: pointer; min-height: 36px; }

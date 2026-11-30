@@ -1,10 +1,10 @@
 // Offline support: keeps the app, the PDF maker and the text reader on the phone after first use.
-const VERSION = 'laptop-returns-v10';
+const VERSION = 'laptop-returns-v11';
 // Libraries are pinned to exact versions, so they live in their own cache that app updates
 // don't clear. That way the text reader models (about 105 MB) are only ever downloaded once.
 const LIB_CACHE = 'laptop-returns-libs-v1';
 const SHELL = [
-  './', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'app.js', 'ocr-worker.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 const LIBS = ['https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'];

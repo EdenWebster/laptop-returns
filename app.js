@@ -708,59 +708,106 @@ function loadScript(src) {
   });
 }
 
-/* PaddleOCR text recognition running in the browser through ONNX Runtime.
-   Two models work together:
+/* PaddleOCR text recognition, run in a background worker (ocr-worker.js) so the camera
+   preview never freezes while a frame is being read. Two models work together:
    - fast: PP-OCRv5 English (about 8 MB), reads every steady frame so the scanner feels live;
-   - big:  PP-OCRv5 server (about 85 MB), Paddle's most accurate reader, double-checks each frame.
+   - big:  PP-OCRv5 server (about 85 MB), Paddle's most accurate reader, double-checks the key line.
    Both download the first time the scanner opens and are cached for offline use after that. */
-const ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
 const HF_MODELS = 'https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/';
 const OCR_MODELS = {
   fast: { model: HF_MODELS + 'english/rec.onnx', dict: HF_MODELS + 'english/dict.txt', size: 8e6 },
   big: { model: HF_MODELS + 'chinese/rec.onnx', dict: HF_MODELS + 'chinese/dict.txt', size: 85e6 },
+  // Finds where the lines of text are, ignoring barcodes and graphics (about 5 MB).
+  det: { model: 'https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets/ch_PP-OCRv4_det_infer.onnx', dict: null, size: 4.7e6 },
 };
 const ocrModels = {}, ocrLoading = {};
 let paddle = null; // set once the fast model is ready
 
-async function fetchWithProgress(url, onProgress, expected) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('Download failed: ' + url);
-  if (!res.body) return new Uint8Array(await res.arrayBuffer());
-  // The size header can be the compressed size, so it's only used for a rough progress figure.
-  const total = +res.headers.get('content-length') || expected || 1e7;
-  const reader = res.body.getReader(), chunks = [];
-  let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value); got += value.length;
-    onProgress?.(Math.min(0.99, got / total));
-  }
-  const out = new Uint8Array(got);
-  let at = 0;
-  for (const c of chunks) { out.set(c, at); at += c.length; }
-  return out;
+let ocrWorker = null, ocrSeq = 0;
+const ocrCalls = new Map();
+function worker() {
+  if (ocrWorker) return ocrWorker;
+  ocrWorker = new Worker('ocr-worker.js');
+  ocrWorker.onmessage = e => {
+    const m = e.data, call = ocrCalls.get(m.id);
+    if (!call) return;
+    if (m.progress !== undefined) { call.onProgress?.(m.progress); return; }
+    ocrCalls.delete(m.id);
+    m.error ? call.reject(new Error(m.error)) : call.resolve(m);
+  };
+  ocrWorker.onerror = e => {
+    console.error('Text reader worker failed', e.message);
+    for (const c of ocrCalls.values()) c.reject(new Error('Text reader stopped'));
+    ocrCalls.clear(); ocrWorker = null;
+  };
+  return ocrWorker;
+}
+function callWorker(msg, onProgress, transfer = []) {
+  return new Promise((resolve, reject) => {
+    const id = ++ocrSeq;
+    ocrCalls.set(id, { resolve, reject, onProgress });
+    worker().postMessage({ ...msg, id }, transfer);
+  });
 }
 
 function getModel(which, onProgress) {
   if (ocrModels[which]) return Promise.resolve(ocrModels[which]);
-  return ocrLoading[which] ||= (async () => {
-    await loadScript(ORT_BASE + 'ort.wasm.min.js');
-    ort.env.wasm.wasmPaths = ORT_BASE;
-    ort.env.wasm.numThreads = 1;
-    const m = OCR_MODELS[which];
-    const [bytes, keys] = await Promise.all([
-      fetchWithProgress(m.model, onProgress, m.size),
-      fetch(m.dict).then(r => { if (!r.ok) throw new Error('Download failed'); return r.text(); }),
-    ]);
-    const session = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] });
-    const lines = keys.split(/\r?\n/);
-    if (lines[lines.length - 1] === '') lines.pop();
-    ocrModels[which] = { session, dict: ['', ...lines, ' '] }; // index 0 = CTC blank, last = space
-    return ocrModels[which];
-  })().catch(e => { ocrLoading[which] = null; throw e; });
+  return ocrLoading[which] ||= callWorker({ type: 'load', which, ...OCR_MODELS[which] }, onProgress)
+    .then(() => (ocrModels[which] = { which }))
+    .catch(e => { ocrLoading[which] = null; throw e; });
 }
-async function getPaddle(onProgress) { paddle = await getModel('fast', onProgress); return paddle; }
+async function getPaddle(onProgress) {
+  let a = 0, b = 0;
+  const report = () => onProgress?.((a * 8 + b * 4.7) / 12.7);
+  await Promise.all([getModel('fast', p => { a = p; report(); }), getModel('det', p => { b = p; report(); })]);
+  paddle = ocrModels.fast;
+  return paddle;
+}
+
+/* Find the lines of text in a crop with the detection model. Returns rectangles as fractions
+   of the crop, top to bottom, or null if the model isn't available. */
+async function detectLines(raw) {
+  if (!ocrModels.det) return null;
+  const scale = Math.min(1, 960 / raw.width);
+  const W = Math.max(32, Math.ceil(raw.width * scale / 32) * 32), H = Math.max(32, Math.ceil(raw.height * scale / 32) * 32);
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(shrinkTo(raw, H), 0, 0, W, H);
+  const d = x.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
+  const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) f[ch * n + i] = (d[i * 4 + ch] / 255 - mean[ch]) / std[ch];
+  const { map, W: mw, H: mh } = await callWorker({ type: 'det', data: f, W, H }, null, [f.buffer]);
+  // Group neighbouring "text" pixels into boxes.
+  const seen = new Uint8Array(mw * mh), boxes = [], stack = [];
+  for (let i = 0; i < mw * mh; i++) {
+    if (seen[i] || map[i] < 0.3) continue;
+    let x0 = mw, y0 = mh, x1 = 0, y1 = 0, area = 0, sum = 0;
+    stack.push(i); seen[i] = 1;
+    while (stack.length) {
+      const j = stack.pop(), jx = j % mw, jy = (j / mw) | 0;
+      area++; sum += map[j];
+      if (jx < x0) x0 = jx; if (jx > x1) x1 = jx; if (jy < y0) y0 = jy; if (jy > y1) y1 = jy;
+      for (const k of [j - 1, j + 1, j - mw, j + mw]) {
+        if (k < 0 || k >= mw * mh || seen[k] || map[k] < 0.3) continue;
+        if ((k === j - 1 && jx === 0) || (k === j + 1 && jx === mw - 1)) continue;
+        seen[k] = 1; stack.push(k);
+      }
+    }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (area < 12 || bh < 3 || sum / area < 0.5) continue;
+    // Grow the box like PaddleOCR's own "unclip" step, then leave a margin round the text:
+    // the reader does much better with some space around the letters.
+    const grow = (bw * bh * 1.5) / (2 * (bw + bh));
+    const padY = grow + 0.15 * bh, padX = grow + 0.3 * bh;
+    boxes.push({
+      x: Math.max(0, (x0 - padX) / mw), y: Math.max(0, (y0 - padY) / mh),
+      x2: Math.min(1, (x1 + 1 + padX) / mw), y2: Math.min(1, (y1 + 1 + padY) / mh),
+    });
+  }
+  return boxes.sort((p, q) => p.y - q.y).slice(0, 6).map(b => ({ x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }));
+}
 
 /* Shrink in halving steps. One big jump turns fine textures (a screen's pixel grid, brushed
    aluminium) into interference patterns over the letters; halving averages them away. */
@@ -780,7 +827,7 @@ function copyCanvas(c) { const n = document.createElement('canvas'); n.width = c
 
 /* Read one line of text from a canvas (the raw camera crop, not contrast-boosted). */
 async function readLine(canvas, which = 'fast', withPositions = false) {
-  const { session, dict } = await getModel(which);
+  await getModel(which);
   const src = shrinkTo(canvas, 48);
   const H = 48, W = Math.min(960, Math.max(16, Math.round(src.width * H / src.height)));
   const c = document.createElement('canvas');
@@ -791,18 +838,8 @@ async function readLine(canvas, which = 'fast', withPositions = false) {
   enhance(c); // contrast boost after shrinking, so it doesn't amplify texture
   const d = x.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
   for (let i = 0; i < n; i++) { f[i] = d[i * 4] / 127.5 - 1; f[n + i] = d[i * 4 + 1] / 127.5 - 1; f[2 * n + i] = d[i * 4 + 2] / 127.5 - 1; }
-  const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, W]) });
-  const o = out[session.outputNames[0]], [, T, C] = o.dims;
-  let s = '', prev = 0;
-  const pos = [];
-  for (let t = 0; t < T; t++) {
-    let best = 0, bv = -Infinity;
-    for (let k = 0; k < C; k++) { const v = o.data[t * C + k]; if (v > bv) { bv = v; best = k; } }
-    if (best !== prev && best !== 0) { s += dict[best]; for (let i = 0; i < dict[best].length; i++) pos.push((t + 0.5) / T); }
-    prev = best;
-  }
-  if (withPositions) return { text: s, pos };
-  return s;
+  const r = await callWorker({ type: 'run', which, data: f, W, H }, null, [f.buffer]);
+  return withPositions ? { text: r.text, pos: r.pos } : r.text;
 }
 
 /* Find the separate text lines in a crop (the recogniser reads one line at a time),
@@ -849,18 +886,21 @@ function findLines(c) {
 }
 
 async function readLines(raw, which = 'fast') {
-  // Find lines on a smoothed, contrast-boosted copy, then read each line from the raw crop.
-  const lines = findLines(enhance(copyCanvas(shrinkTo(raw, 120))));
+  // Find the lines with the detection model (or, if it isn't loaded, a simpler method),
+  // then read each line from the raw crop.
+  let lines = null;
+  try { lines = await detectLines(raw); } catch (e) { console.warn('Line detection failed', e); }
+  if (!lines || !lines.length) lines = findLines(enhance(copyCanvas(shrinkTo(raw, 120))));
   const out = [];
   for (const L of lines) {
     const lc = document.createElement('canvas');
     lc.width = Math.max(1, Math.round(L.w * raw.width)); lc.height = Math.max(1, Math.round(L.h * raw.height));
     lc.getContext('2d').drawImage(raw, L.x * raw.width, L.y * raw.height, lc.width, lc.height, 0, 0, lc.width, lc.height);
     const r = await readLine(lc, which, true);
-    out.push({ text: r.text, pos: r.pos.map(p => L.x + p * L.w) });
+    out.push({ text: r.text, pos: r.pos.map(p => L.x + p * L.w), canvas: lc, L });
   }
   // If line finding found nothing useful, read the whole crop as one line.
-  if (!out.some(l => /\d/.test(l.text))) { const r = await readLine(raw, which, true); out.push(r); }
+  if (!out.some(l => /\d/.test(l.text))) { const r = await readLine(raw, which, true); out.push({ ...r, canvas: raw, L: { x: 0, w: 1 } }); }
   return out;
 }
 async function readText(raw, which = 'fast') { return (await readLines(raw, which)).map(l => l.text).join('\n'); }
@@ -910,7 +950,8 @@ function serialCandidates(text) {
   pieces.forEach(consider);
   // The reader sometimes puts a space inside a serial ("C02WXG WXGWX"): try neighbours joined.
   for (let i = 0; i + 1 < pieces.length; i++) {
-    if (pieces[i] && pieces[i + 1] && /\d/.test(pieces[i] + pieces[i + 1])) consider(pieces[i] + pieces[i + 1]);
+    // Only when neither piece is a whole serial by itself (so "S/N" + serial isn't glued on).
+    if (pieces[i] && pieces[i + 1] && pieces[i].length < 10 && pieces[i + 1].length < 10 && /\d/.test(pieces[i] + pieces[i + 1])) consider(pieces[i] + pieces[i + 1]);
   }
   const score = s => (s.length === 12 || s.length === 10 ? 4 : 0) + (/[A-Z]/.test(s) ? 2 : 0) + (/^[A-Z]/.test(s) ? 1 : 0);
   return found.sort((a, b) => score(b) - score(a)).slice(0, 4);
@@ -1164,7 +1205,7 @@ async function openScanner(mode = 'serial') {
   let frames = []; // recent crops: { c, t, sharp }
   const resetReads = () => { reads = []; best = null; misses = 0; frames = []; };
 
-  function stop() { running = false; cancelAnimationFrame(raf); stream?.getTracks().forEach(t => t.stop()); }
+  function stop() { running = false; cancelAnimationFrame(raf); clearInterval(ticker); stream?.getTracks().forEach(t => t.stop()); }
   $('[data-close]', d).onclick = () => d.close();
   $('[data-type]', d).onclick = () => { d.close(); setTimeout(() => $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus(), 50); };
   const lt = $('[data-livetext]', d);
@@ -1208,9 +1249,9 @@ async function openScanner(mode = 'serial') {
       default: return 0;
     }
   }
-  function frame(now) {
-    raf = requestAnimationFrame(frame);
-    const dt = Math.min(100, now - lastT);
+  function frame(now, fromTimer = false) {
+    if (!fromTimer) raf = requestAnimationFrame(frame);
+    const dt = Math.min(fromTimer ? 1000 : 100, now - lastT); // the backup timer may run only once a second
     // Move to the next stage once the current one has been on screen long enough.
     if (want !== shown && now - shownSince >= STAGE_MIN[shown]) {
       if (want === 'found' && shown !== 'found') {
@@ -1230,7 +1271,10 @@ async function openScanner(mode = 'serial') {
     if (shown === 'found' && ringNow >= 99.5 && pendingFound && foundShown !== pendingFound.list[0] + '|' + pendingFound.final) renderFound();
   }
   raf = requestAnimationFrame(frame);
-  function setWant(s) { if (!(foundShown && s !== 'found')) want = s; }
+  // Backup: if animation frames stop (e.g. the browser pauses them), keep the stages moving.
+  const ticker = setInterval(() => { const now = performance.now(); if (now - lastT > 150) frame(now, true); }, 100);
+  // Once a result is found (even while the border finishes), stay on it until "Scan again".
+  function setWant(s) { if ((foundShown || pendingFound) && s !== 'found') return; want = s; }
 
   function showFound(list, final) {
     if (!list.length) return;
@@ -1243,11 +1287,15 @@ async function openScanner(mode = 'serial') {
     if (foundTop !== top) navigator.vibrate?.(30);
     foundTop = top;
     foundShown = top + '|' + final;
-    result.innerHTML = `<div class="found">
+    const split = key => { const i = key.indexOf(':'); return [key.slice(0, i), key.slice(i + 1)]; };
+    const [kind, value] = split(top);
+    const kindName = k => (k === 'asset' ? 'asset number' : 'serial number');
+    result.innerHTML = `${kind !== mode ? `<div class="found-note">That’s a ${kindName(kind)}, not an ${kindName(mode)}.</div>` : ''}
+      <div class="found">
       <span class="found-check">${ICON.check}</span>
-      <span class="found-value mono">${esc(displayFor(mode, top))}</span>
-      <button class="btn btn-prominent found-use" data-use="${esc(top)}">Use</button></div>
-      ${rest.length ? `<div class="found-alt">${rest.map(v => `<button class="chip" data-use="${esc(v)}">${esc(displayFor(mode, v))}</button>`).join('')}</div>` : ''}
+      <span class="found-value mono">${esc(displayFor(kind, value))}</span>
+      <button class="btn btn-prominent found-use" data-use="${esc(top)}">${kind === mode ? 'Use' : `Use as ${kind === 'asset' ? 'Asset' : 'Serial'}`}</button></div>
+      ${rest.length ? `<div class="found-alt">${rest.map(v => { const [k, x] = split(v); return `<button class="chip" data-use="${esc(v)}">${esc(displayFor(k, x))}</button>`; }).join('')}</div>` : ''}
       <button class="text-link" data-retake>Not right? Scan again</button>`;
   }
   function setStatus(html) { if (!foundShown) result.innerHTML = `<span class="scan-status">${html}</span>`; }
@@ -1257,7 +1305,7 @@ async function openScanner(mode = 'serial') {
   }
   result.addEventListener('click', e => {
     const u = e.target.closest('[data-use]');
-    if (u) { applyScan(r, mode, u.dataset.use); d.close(); return; }
+    if (u) { const key = u.dataset.use, i = key.indexOf(':'); applyScan(r, key.slice(0, i), key.slice(i + 1)); d.close(); return; }
     if (e.target.closest('[data-retake]')) restart();
   });
 
@@ -1281,16 +1329,24 @@ async function openScanner(mode = 'serial') {
   }
 
   /* Read one crop with the fast model and, once downloaded, the big one. */
-  async function readCrop(c) {
+  const other = mode === 'asset' ? 'serial' : 'asset';
+  async function readCrop(c, useBig = true) {
     const lines = await readLines(c);
     const text = lines.map(l => l.text).join('\n');
-    let { list, cutOff } = safeCandidates(mode, lines);
-    if (ocrModels.big && running && /[A-Za-z0-9]{3,}/.test(text)) {
-      const big = safeCandidates(mode, await readLines(c, 'big'));
-      if (big.list.length) list = [...new Set([...big.list, ...list])];
-      cutOff = cutOff || big.cutOff;
+    const topOf = ls => { const a = safeCandidates(mode, ls).list, b = safeCandidates(other, ls).list; return a.length ? mode + ':' + a[0] : b.length ? other + ':' + b[0] : null; };
+    const tops = [topOf(lines)];
+    // The big model re-reads just the most promising line (much quicker than every line).
+    if (useBig && ocrModels.big && running && /[A-Za-z0-9]{3,}/.test(text)) {
+      const score = l => (candidatesFor(mode, l.text).length ? 100 : 0) + (candidatesFor(other, l.text).length ? 50 : 0) + (l.text.match(/[A-Za-z0-9]/g) || []).length;
+      const key = [...lines].sort((a, b) => score(b) - score(a))[0];
+      const big = await readLine(key.canvas, 'big', true);
+      const bigLine = { text: big.text, pos: big.pos.map(q => key.L.x + q * key.L.w) };
+      tops.push(topOf([bigLine]));
+      lines.unshift(bigLine); // big model's reading listed first
     }
-    return { list, cutOff, text };
+    const mine = safeCandidates(mode, lines), theirs = safeCandidates(other, lines);
+    const list = [...mine.list.map(v => mode + ':' + v), ...theirs.list.map(v => other + ':' + v)];
+    return { list, tops: tops.filter(Boolean), cutOff: mine.cutOff && !theirs.list.length, text };
   }
 
   /* ---------- The detector ----------
@@ -1314,17 +1370,17 @@ async function openScanner(mode = 'serial') {
             setWant(best ? 'confirm' : 'reading');
             // Clearest recent frame that still shows the same view.
             const pick = frames.filter(f => motionBetween(f.t, t) < 0.4).sort((a, b) => b.sharp - a.sharp)[0] || frames[frames.length - 1];
-            let { list, cutOff, text } = await readCrop(pick.c);
+            let { list, tops, cutOff, text } = await readCrop(pick.c);
             // A big move during the read makes this frame untrustworthy.
             const after = grab(1000);
-            if (after && motionBetween(pick.t, thumb(after)) >= 0.55) { list = []; cutOff = false; steady = Math.max(0, steady - 2); }
+            if (after && motionBetween(pick.t, thumb(after)) >= 0.55) { list = []; tops = []; cutOff = false; steady = Math.max(0, steady - 2); }
             if (running && !frozen && !bursting) {
               if (cutOff && !list.length) {
                 setWant('unclear'); setStatus('Part of the number is outside the box. Move back a little or zoom out so it all fits.');
               } else if (list.length) {
                 misses = 0;
-                reads.push(list[0]); // one vote per frame; two frames must agree
-                while (reads.length > 10) reads.shift();
+                reads.push(...(tops.length ? tops : [list[0]])); // one vote from each model; two must agree
+                while (reads.length > 12) reads.shift();
                 best = consensus(reads, best);
                 if (best) showFound([best], false);
                 else setWant('confirm');
@@ -1358,29 +1414,33 @@ async function openScanner(mode = 'serial') {
     pendingFound = null; foundShown = ''; foundTop = ''; want = 'still'; paintStage('still');
     setStatus('Taking a few shots. Hold it there…');
     const shots = [];
-    for (let i = 0; i < 10 && running; i++) {
+    for (let i = 0; i < 8 && running; i++) {
       const c = grab(1400);
       if (c) shots.push({ c, sharp: sharpness(c) });
-      steady = Math.min(STEADY_NEED, i / 3);
+      steady = Math.min(STEADY_NEED, i / 2.5);
       await new Promise(res => setTimeout(res, 90));
     }
     if (!running) return;
     frozen = true; video.pause();
-    want = 'reading'; setStatus('Reading the clearest shots…');
+    want = 'reading';
     const votes = new Map();
     try {
-      for (const s of shots.sort((a, b) => b.sharp - a.sharp).slice(0, 3)) {
-        const { list } = await readCrop(s.c);
-        list.forEach((v, i) => votes.set(v, (votes.get(v) || 0) + (i === 0 ? 2 : 1)));
+      const best3 = shots.sort((a, b) => b.sharp - a.sharp).slice(0, 3);
+      for (const [n, s] of best3.entries()) {
+        setStatus(`Reading shot ${n + 1} of ${best3.length}…`);
+        const { list, tops } = await readCrop(s.c, n === 0); // big model on the sharpest shot only
+        tops.forEach(v => votes.set(v, (votes.get(v) || 0) + 2));
+        list.forEach(v => votes.set(v, (votes.get(v) || 0) + 1));
         if (!running) return;
-        want = 'confirm';
+        if (n === 0) want = 'confirm';
       }
     } catch (e) { console.error(e); }
     bursting = false;
     const sorted = [...votes.entries()].sort((a, b) => b[1] - a[1]);
     // Keep the winner, plus other answers only if they had real support and aren't just a
     // shorter piece of the winner (a partly cut-off read).
-    const ranked = sorted.filter(([v, n], i) => i === 0 || (n >= 2 && !sorted[0][0].includes(v))).map(([v]) => v);
+    const valueOf = k => k.slice(k.indexOf(':') + 1);
+    const ranked = sorted.filter(([v, n], i) => i === 0 || (n >= 2 && !valueOf(sorted[0][0]).includes(valueOf(v)))).map(([v]) => v);
     if (ranked.length) showFound(ranked.slice(0, 3), true);
     else {
       want = 'unclear';
