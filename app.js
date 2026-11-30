@@ -45,6 +45,12 @@ const ICON = {
   copy: svg('<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2"/>', 1.9),
   note: svg('<path d="M5 7h14M5 12h14M5 17h9"/>', 2.6),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 2.4),
+  building: svg('<path d="M4 20V9l8-5 8 5v11"/><path d="M9 20v-6h6v6M3 20h18"/>'),
+  plug: svg('<path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/>'),
+  cable: svg('<path d="M7 3v4M5 7h4v4a2 2 0 0 1-4 0z"/><path d="M7 13v2a5 5 0 0 0 10 0V9"/><path d="M15 3v2M19 3v2M14 5h6v3a3 3 0 0 1-6 0z"/>'),
+  lock: svg('<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/>'),
+  download: svg('<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/>', 2),
+  tray: svg('<path d="M4 13l2.5-7h11L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13h4.5l1 2h5l1-2H20"/>'),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>', 2),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.3-4.3"/>', 2.2),
   bolt: svg('<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>', 1.9),
@@ -67,7 +73,7 @@ const DAMAGE_ICON = { bezel: ICON.bezel, trackpad: ICON.trackpad, screen: ICON.s
 
 /* ---------- Settings (per device) ---------- */
 const SETTINGS_KEY = 'laptop-returns.settings';
-const DEFAULT_SETTINGS = { technician: '', org: '', cablePrice: '', adapterPrice: '', attachPhotos: true };
+const DEFAULT_SETTINGS = { technician: '', org: '', cablePrice: '', adapterPrice: '' };
 function loadSettings() {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; }
   catch { return { ...DEFAULT_SETTINGS }; }
@@ -184,6 +190,7 @@ window.addEventListener('hashchange', route);
 /* ---------- Home ---------- */
 let homeReports = [];
 let homeQuery = '';
+let homeFilter = 'all'; // all | open | sent
 
 function installHint() {
   let dismissed = false;
@@ -211,13 +218,14 @@ function renderLists() {
   const q = homeQuery.trim().toUpperCase();
   const match = r => !q || [r.studentName, assetId(r), r.serial, r.loan ? 'A000' + r.loanAsset : ''].some(v => String(v || '').toUpperCase().includes(q));
   const items = homeReports.filter(match);
-  const open = items.filter(r => !r.exportedAt), sent = items.filter(r => r.exportedAt);
+  const open = homeFilter === 'sent' ? [] : items.filter(r => !r.exportedAt);
+  const sent = homeFilter === 'open' ? [] : items.filter(r => r.exportedAt);
   const list = (title, arr) => arr.length
     ? `<section><h2 class="group-header">${title} <span class="count">${arr.length}</span></h2><ul class="group" role="list">${arr.map(returnRow).join('')}</ul></section>` : '';
   $('#lists').innerHTML = !homeReports.length
     ? `<div class="empty"><div class="empty-icon">${ICON.laptop}</div><p><strong>No returns yet</strong><br>Tap New Return when a student hands in their laptop.</p></div>`
-    : items.length ? list('In progress', open) + list('Exported', sent)
-      : `<p class="empty-search">No returns match “${esc(homeQuery.trim())}”.</p>`;
+    : open.length || sent.length ? list('In progress', open) + list('Exported', sent)
+      : `<p class="empty-search">${homeQuery.trim() ? `No returns match “${esc(homeQuery.trim())}”.` : homeFilter === 'sent' ? 'Nothing exported yet.' : 'Nothing in progress.'}</p>`;
 }
 
 async function renderHome() {
@@ -225,14 +233,20 @@ async function renderHome() {
   homeReports = (await db.all()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const openCount = homeReports.filter(r => !r.exportedAt).length;
   document.title = 'Laptop Returns';
+  const sentCount = homeReports.length - openCount;
+  const filterBtn = (k, t, n) => `<button type="button" role="radio" aria-checked="${homeFilter === k}" data-filter="${k}">${t}${n !== undefined ? ` <span class="seg-count">${n}</span>` : ''}</button>`;
   app.innerHTML = `
-    <header class="nav"><div class="nav-inner"><span></span><span></span>
-      <button class="icon-btn" data-act="settings" aria-label="Settings">${ICON.gear}</button></div></header>
+    <header class="home-head">
+      <div class="home-title-row">
+        <div><h1 class="large-title">Returns</h1>
+          <p class="subtitle">${homeReports.length ? `${openCount} in progress · ${sentCount} exported` : 'Student laptop returns and damage reports'}</p></div>
+        <button class="round-icon" data-act="settings" aria-label="Settings">${ICON.gear}</button>
+      </div>
+      <label class="search" for="search">${ICON.search}<input id="search" type="search" value="${esc(homeQuery)}" placeholder="Search name, asset or serial" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search"></label>
+      ${homeReports.length ? `<div class="seg full home-filter" role="radiogroup" aria-label="Show">${filterBtn('all', 'All')}${filterBtn('open', 'In progress', openCount)}${filterBtn('sent', 'Exported', sentCount)}</div>` : ''}
+    </header>
     <main class="page">
-      <h1 class="large-title">Returns</h1>
-      <p class="subtitle">${homeReports.length ? `${openCount} in progress · ${homeReports.length - openCount} exported` : 'Student laptop returns and damage reports'}</p>
       ${installHint()}
-      ${homeReports.length > 2 ? `<label class="search" for="search">${ICON.search}<input id="search" type="search" value="${esc(homeQuery)}" placeholder="Search name, asset or serial" autocomplete="off" autocorrect="off" spellcheck="false"></label>` : ''}
       <button class="btn btn-prominent btn-block" data-act="new">${ICON.plus}New Return</button>
       <div id="lists"></div>
     </main>`;
@@ -420,6 +434,7 @@ app.addEventListener('pointermove', e => {
   if (!swipe.dragging) {
     if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.4) {
       swipe.dragging = true;
+      swipe.li.classList.add('swiping');
       try { swipe.c.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       swipe.c.style.transition = 'none';
       closeSwipes(swipe.li);
@@ -432,6 +447,7 @@ function endSwipe(e) {
   if (!swipe || e.pointerId !== swipe.id) return;
   const s = swipe; swipe = null;
   if (!s.dragging) return;
+  setTimeout(() => s.li.classList.remove('swiping'), 260);
   swallowClick = true; setTimeout(() => { swallowClick = false; }, 400);
   s.c.style.transition = '';
   const full = s.x < -s.li.clientWidth * 0.55, open = s.x < -SWIPE_W / 2;
@@ -500,6 +516,13 @@ app.addEventListener('change', e => {
 });
 
 app.addEventListener('click', async e => {
+  const fb = e.target.closest('[data-filter]');
+  if (fb) {
+    homeFilter = fb.dataset.filter;
+    $$('[data-filter]').forEach(x => x.setAttribute('aria-checked', String(x === fb)));
+    renderLists();
+    return;
+  }
   const b = e.target.closest('[data-act],[data-seg],[data-dmg]');
   if (!b) return;
   if (b.dataset.seg) {
@@ -576,30 +599,71 @@ function confirmSheet({ title, message, confirm, destructive }) {
 }
 
 /* ---------- Settings ---------- */
-function openSettings() {
-  const d = sheet(`<div class="sheet-body">
+async function openSettings() {
+  const all = await db.all();
+  const sent = all.filter(r => r.exportedAt);
+  // Scanner models count as ready if they're loaded, or already saved on this phone.
+  let saved = false;
+  try {
+    const libs = await caches.open('laptop-returns-libs-v1');
+    saved = (await Promise.all(['fast', 'det', 'big'].map(k => libs.match(OCR_MODELS[k].model)))).every(Boolean);
+  } catch { /* storage unavailable */ }
+  const scannerReady = () => saved || !!(ocrModels.fast && ocrModels.det && ocrModels.big);
+  const tile = (icon, color) => `<span class="set-icon" style="background:${color}">${icon}</span>`;
+  const d = sheet(`<div class="sheet-body settings">
     <div class="sheet-head"><span></span><h2>Settings</h2><button class="link strong" data-done>Done</button></div>
-    <h3 class="group-header">Defaults for new returns</h3><div class="group">
-      <label class="row field" for="s-tech"><span class="row-label">Technician</span><input id="s-tech" value="${esc(settings.technician)}" placeholder="Your name" autocapitalize="words" autocomplete="name"></label>
-      <label class="row field" for="s-org"><span class="row-label">School</span><input id="s-org" value="${esc(settings.org)}" placeholder="Shown on the PDF" autocapitalize="words"></label>
+
+    <h3 class="group-header">Used on every new return and the PDF</h3><div class="group">
+      <label class="row field set-row" for="s-tech">${tile(ICON.person, '#0A84FF')}<span class="row-label">Technician</span><input id="s-tech" value="${esc(settings.technician)}" placeholder="Your name" autocapitalize="words" autocomplete="name"></label>
+      <label class="row field set-row" for="s-org">${tile(ICON.building, '#5E5CE6')}<span class="row-label">School</span><input id="s-org" value="${esc(settings.org)}" placeholder="School name" autocapitalize="words"></label>
     </div>
-    <h3 class="group-header">Prices filled in when an item is missing</h3><div class="group">
-      ${moneyField('Charging cable', '', settings.cablePrice, 's-cable')}
-      ${moneyField('Power adapter', '', settings.adapterPrice, 's-adapter')}
+
+    <h3 class="group-header">Prices when an item isn’t returned</h3><div class="group">
+      <label class="row field set-row" for="s-cable">${tile(ICON.cable, '#FF9F0A')}<span class="row-label">Charging cable</span><span class="set-money"><span aria-hidden="true">$</span><input id="s-cable" value="${esc(settings.cablePrice)}" inputmode="decimal" placeholder="0.00" class="mono"></span></label>
+      <label class="row field set-row" for="s-adapter">${tile(ICON.plug, '#30B158')}<span class="row-label">Power adapter</span><span class="set-money"><span aria-hidden="true">$</span><input id="s-adapter" value="${esc(settings.adapterPrice)}" inputmode="decimal" placeholder="0.00" class="mono"></span></label>
     </div>
-    <h3 class="group-header">Export</h3><div class="group">
-      <label class="row" for="s-photos"><span class="grow">Attach photos separately</span><input id="s-photos" type="checkbox" role="switch" class="switch" ${settings.attachPhotos ? 'checked' : ''}></label>
-    </div><p class="group-footer">Photos are always inside the PDF. Turn this on to also attach the original photos, for example to add them to the GLPI ticket.</p>
-    <p class="group-footer" style="margin-top:22px">Returns are saved only on this phone. Nothing is uploaded until you export and send it yourself.</p>
+    <p class="group-footer">Filled in for you when Charging cable or Power adapter is set to Missing.</p>
+
+    <h3 class="group-header">Storage</h3><div class="group">
+      <div class="row set-row">${tile(ICON.tray, '#8E8E93')}<span class="grow">Returns on this phone</span><span class="value">${all.length}</span></div>
+      <div class="row set-row">${tile(ICON.scan, '#0A84FF')}<span class="grow">Scanner<span class="row-hint" id="s-scan-note">${scannerReady() ? 'Downloaded and works offline' : 'Downloads the first time you scan (about 105 MB)'}</span></span>
+        ${scannerReady() ? `<span class="value">Ready</span>` : `<button type="button" class="pill-btn" data-dl>${ICON.download}Get</button>`}</div>
+      ${sent.length ? `<button type="button" class="row set-row destructive-row" data-clear-sent>${tile(ICON.trash, '#FF3B30')}<span class="grow">Delete exported returns</span><span class="value">${sent.length}</span></button>` : ''}
+    </div>
+
+    <div class="privacy-note">${ICON.lock}<p>Everything is saved only on this phone. Nothing is uploaded until you export a report and send it yourself.</p></div>
   </div>`, () => {
     settings = {
       technician: $('#s-tech', d).value.trim(), org: $('#s-org', d).value.trim(),
       cablePrice: $('#s-cable', d).value.trim(), adapterPrice: $('#s-adapter', d).value.trim(),
-      attachPhotos: $('#s-photos', d).checked,
     };
     storeSettings();
   });
   $('[data-done]', d).onclick = () => d.close();
+  const dl = $('[data-dl]', d);
+  if (dl) dl.onclick = async () => {
+    const note = $('#s-scan-note', d);
+    dl.disabled = true; dl.textContent = '…';
+    try {
+      await getPaddle(p => { note.textContent = `Downloading… ${Math.round(p * 100)}% (1 of 2)`; });
+      await getModel('big', p => { note.textContent = `Downloading… ${Math.round(p * 100)}% (2 of 2)`; });
+      note.textContent = 'Downloaded and works offline';
+      dl.outerHTML = '<span class="value">Ready</span>';
+    } catch (e) {
+      console.error(e);
+      note.textContent = 'Couldn’t download. Check the internet connection and try again.';
+      dl.disabled = false; dl.innerHTML = `${ICON.download}Get`;
+    }
+  };
+  const cs = $('[data-clear-sent]', d);
+  if (cs) cs.onclick = async () => {
+    const ok = await confirmSheet({ title: `Delete ${sent.length} exported return${sent.length > 1 ? 's' : ''}?`, message: 'Returns you’ve already exported are removed from this phone, with their photos and signatures. Returns in progress are kept. This can’t be undone.', confirm: 'Delete', destructive: true });
+    if (!ok) return;
+    for (const r of sent) await db.del(r.id);
+    d.close();
+    toast(`${sent.length} exported return${sent.length > 1 ? 's' : ''} deleted`);
+    if (!current) renderHome();
+  };
 }
 
 /* ---------- Photos ---------- */
@@ -1590,6 +1654,8 @@ const blobToDataURL = blob => new Promise((res, rej) => { const f = new FileRead
 const slug = s => String(s || '').trim().replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const fileBase = r => ['Laptop-Return', assetId(r) || 'no-asset', slug(r.studentName) || 'student', new Date(r.createdAt).toISOString().slice(0, 10)].join('_');
 
+/* The PDF keeps real text, and every answer is a fillable form field (tick boxes are real
+   checkboxes), so it can be corrected later in Acrobat, Preview or the iPhone's Files app. */
 async function buildPdf(r) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
@@ -1598,6 +1664,29 @@ async function buildPdf(r) {
   let y = M;
   const need = h => { if (y + h > H - M - 8) { doc.addPage(); y = M; } };
   const font = (style, size, color = ink) => { doc.setFont('helvetica', style); doc.setFontSize(size); doc.setTextColor(...color); };
+  const names = new Set();
+  const fieldName = base => { let n = slug(base).toLowerCase() || 'field', i = 2; const b = n; while (names.has(n)) n = b + '_' + i++; names.add(n); return n; };
+
+  /* An editable text box showing the value. */
+  const field = (name, value, x, yy, w, h, { size = 10.5, multiline = false } = {}) => {
+    const f = new doc.AcroFormTextField();
+    f.fieldName = fieldName(name);
+    f.Rect = [x, yy, w, h];
+    f.fontSize = size;
+    f.multiline = multiline;
+    f.value = String(value ?? '');
+    doc.addField(f);
+  };
+  /* A real checkbox. */
+  const check = (name, on, x, yy) => {
+    const c = new doc.AcroFormCheckBox();
+    c.fieldName = fieldName(name);
+    c.Rect = [x, yy, 4.2, 4.2];
+    c.appearanceState = on ? 'On' : 'Off';
+    c.value = on ? 'On' : 'Off';
+    doc.addField(c);
+    doc.setDrawColor(...ink); doc.setLineWidth(0.3); doc.rect(x, yy, 4.2, 4.2); // visible frame when printed
+  };
 
   const section = title => {
     need(16);
@@ -1605,27 +1694,26 @@ async function buildPdf(r) {
     font('bold', 12); doc.text(title, M, y + 4);
     y += 6.5;
     doc.setDrawColor(...rule); doc.setLineWidth(0.3); doc.line(M, y, W - M, y);
-    y += 4.5;
+    y += 3.5;
   };
-  const kv = (k, v, bold = false) => {
+  /* Label on the left, editable value on the right. */
+  const kv = (k, v, { minLines = 1 } = {}) => {
     font('normal', 10.5);
-    const lines = doc.splitTextToSize(String(hasVal(v) ? v : '—'), CW - KEY);
-    need(lines.length * 5 + 1.6);
-    font('normal', 10.5, muted); doc.text(k, M, y + 3.6);
-    font(bold ? 'bold' : 'normal', 10.5); doc.text(lines, M + KEY, y + 3.6);
-    y += lines.length * 5 + 1.6;
+    const text = hasVal(v) ? String(v) : '';
+    const lines = Math.max(minLines, text ? doc.splitTextToSize(text, CW - KEY - 2).length : 1);
+    const h = lines * 5 + 1.5;
+    need(h + 1.5);
+    font('normal', 10.5, muted); doc.text(k, M, y + 4.2);
+    field(k, text, M + KEY, y, CW - KEY, h, { multiline: lines > 1 });
+    y += h + 1.5;
   };
-  const box = (x, yy, on) => {
-    doc.setDrawColor(...ink); doc.setLineWidth(0.35); doc.rect(x, yy, 3.8, 3.8);
-    if (on) { doc.setLineWidth(0.7); doc.line(x + 0.8, yy + 2, x + 1.6, yy + 3); doc.line(x + 1.6, yy + 3, x + 3.1, yy + 0.8); }
-  };
-  const boxes = (items, cols) => {
+  const checks = (group, items, cols) => {
     const colW = CW / cols;
     items.forEach(([label, on], i) => {
       const c = i % cols;
       if (c === 0) need(7);
-      box(M + c * colW, y, on);
-      font('normal', 10.5); doc.text(label, M + c * colW + 6, y + 3.2);
+      check(group + ' ' + label, on, M + c * colW, y);
+      font('normal', 10.5); doc.text(label, M + c * colW + 6.5, y + 3.4);
       if (c === cols - 1 || i === items.length - 1) y += 7;
     });
   };
@@ -1633,8 +1721,8 @@ async function buildPdf(r) {
   font('bold', 18); doc.text('Laptop Return & Damage Report', M, y + 6);
   y += 11;
   font('normal', 10, muted);
-  doc.text([settings.org, `Created ${fmtLong(r.createdAt)}`, r.technician && `Technician: ${r.technician}`].filter(Boolean).join('   ·   '), M, y + 2);
-  y += 5;
+  doc.text([settings.org, `Created ${fmtLong(r.createdAt)}`].filter(Boolean).join('   ·   '), M, y + 2);
+  y += 4;
 
   section('Student & Device Details');
   kv('Student name', r.studentName);
@@ -1643,67 +1731,74 @@ async function buildPdf(r) {
   kv('Loan device', loanId(r));
 
   section('Return Checklist');
-  kv('Find My removed', r.findMy ? 'Yes (device unlinked from student’s account)' : 'No');
-  kv('Charging cable returned', r.cable === 'no' ? `No  ·  Price ${money(num(r.cablePrice))}` : yesNo(r.cable));
-  kv('Power adapter returned', r.adapter === 'no' ? `No  ·  Price ${money(num(r.adapterPrice))}` : yesNo(r.adapter));
+  kv('Find My removed', r.findMy ? 'Yes' : 'No');
+  kv('Charging cable returned', r.cable === 'no' ? `No · ${money(num(r.cablePrice))}` : yesNo(r.cable).replace('—', ''));
+  kv('Power adapter returned', r.adapter === 'no' ? `No · ${money(num(r.adapterPrice))}` : yesNo(r.adapter).replace('—', ''));
 
   section('Laptop Condition');
-  boxes(Object.entries(CONDITION).map(([k, t]) => [t, r.condition === k]), 3);
+  checks('Condition', Object.entries(CONDITION).map(([k, t]) => [t, r.condition === k]), 3);
 
   section('Laptop Damage');
-  boxes(DAMAGE.map(([k, t]) => [t, !!r.damage[k]]), 2);
-  y += 1;
-  kv('Other / comments', r.other);
+  checks('Damage', DAMAGE.map(([k, t]) => [t, !!r.damage[k]]), 2);
+  kv('Other / comments', r.other, { minLines: 2 });
 
   section('Costs');
   const t = totals(r);
   kv('Possible cost (damage)', hasVal(r.possibleCost) ? money(t.repair) : '');
   if (r.cable === 'no') kv('Charging cable', money(t.cable));
   if (r.adapter === 'no') kv('Power adapter', money(t.adapter));
-  kv('Final cost', t.manual || t.anything ? money(t.final) : '', true);
+  kv('Final cost', t.manual || t.anything ? money(t.final) : '');
 
   section('Technician’s Recommendations');
-  kv('Recommendations', r.recommendations);
+  kv('Recommendations', r.recommendations, { minLines: 2 });
   kv('Technician', r.technician);
 
+  // Agreement and signature stay together.
   font('normal', 9.5, muted);
   const agree = doc.splitTextToSize(AGREEMENT, CW);
-  need(agree.length * 4.4 + 34 + 16); // keep the heading with the agreement and signature
+  need(agree.length * 4.4 + 34 + 16);
   section('Student Agreement');
   font('normal', 9.5, muted);
   doc.text(agree, M, y + 3.4);
   y += agree.length * 4.4 + 4;
   if (r.signature) {
     const img = await new Promise(res => { const i = new Image(); i.onload = () => res(i); i.src = r.signature; });
-    const h = 24, w = Math.min(90, h * img.naturalWidth / img.naturalHeight);
+    const h = 22, w = Math.min(90, h * img.naturalWidth / img.naturalHeight);
     doc.addImage(r.signature, 'PNG', M, y, w, h);
     y += h;
   } else {
-    y += 18;
+    y += 16;
   }
   doc.setDrawColor(...ink); doc.setLineWidth(0.3);
   doc.line(M, y, M + 90, y); doc.line(M + 110, y, W - M, y);
+  field('Signed date', r.signedAt ? fmtLong(r.signedAt) : '', M + 110, y - 6.5, CW - 110, 6);
   font('normal', 9, muted);
   doc.text('Signature', M, y + 4.5);
   doc.text('Date', M + 110, y + 4.5);
-  if (r.signedAt) { font('normal', 10.5); doc.text(fmtLong(r.signedAt), M + 110, y - 2); }
-  y += 8;
+  y += 9;
 
+  // Photos: two per row, carrying on from the signature page while there's room.
   if (r.photos.length) {
-    doc.addPage(); y = M;
-    font('bold', 14); doc.text('Damage Photos', M, y + 5);
-    y += 10;
-    const maxH = 112;
-    for (const [i, p] of r.photos.entries()) {
-      let w = CW, h = CW * p.h / p.w;
+    const gap = 6, colW = (CW - gap) / 2, maxH = 62, capH = 6;
+    const sized = await Promise.all(r.photos.map(async (p, i) => {
+      let w = colW, h = colW * p.h / p.w;
       if (h > maxH) { h = maxH; w = maxH * p.w / p.h; }
-      need(h + 12);
-      doc.addImage(await blobToDataURL(p.blob), 'JPEG', M, y, w, h, undefined, 'FAST');
-      y += h + 4.5;
-      font('normal', 9.5, muted);
-      const cap = doc.splitTextToSize(`Photo ${i + 1}${p.caption ? ': ' + p.caption : ''}`, CW);
-      doc.text(cap, M, y);
-      y += cap.length * 4.2 + 6;
+      return { p, i, w, h, data: await blobToDataURL(p.blob) };
+    }));
+    const rows = [];
+    for (let i = 0; i < sized.length; i += 2) rows.push(sized.slice(i, i + 2));
+    const rowH = row => Math.max(...row.map(s => s.h)) + capH + 5;
+    need(16 + rowH(rows[0])); // keep the heading with the first row
+    section('Damage Photos');
+    for (const row of rows) {
+      need(rowH(row));
+      row.forEach((s, c) => {
+        const x = M + c * (colW + gap);
+        doc.addImage(s.data, 'JPEG', x, y, s.w, s.h, undefined, 'FAST');
+        font('normal', 9, muted);
+        field(`Photo ${s.i + 1} note`, `Photo ${s.i + 1}${s.p.caption ? ': ' + s.p.caption : ''}`, x, y + s.h + 1, colW, capH - 1, { size: 9 });
+      });
+      y += rowH(row);
     }
   }
 
@@ -1732,28 +1827,30 @@ async function exportReport(btn) {
   }
   const label = btn.innerHTML;
   btn.disabled = true; btn.textContent = 'Preparing…';
-  let files;
+  let pdf;
   try {
     await loadScript(JSPDF_URL);
-    const base = fileBase(r);
-    files = [new File([await buildPdf(r)], base + '.pdf', { type: 'application/pdf' })];
-    if (settings.attachPhotos) r.photos.forEach((p, i) => files.push(new File([p.blob], `${base}_photo-${i + 1}.jpg`, { type: 'image/jpeg' })));
+    pdf = new File([await buildPdf(r)], fileBase(r) + '.pdf', { type: 'application/pdf' });
   } catch (e) {
     console.error(e);
     confirmSheet({ title: 'Couldn’t make the PDF', message: navigator.onLine ? 'Something went wrong building the report. Try again.' : 'Open the app once with internet so it can save the PDF maker for offline use, then try again.', confirm: 'OK' });
     return;
   } finally { btn.disabled = false; btn.innerHTML = label; }
-  showReady(r, files);
+  showReady(r, pdf);
 }
 
-function showReady(r, files) {
-  const shareData = { files, title: `Laptop return ${assetId(r)} ${r.studentName}`.trim(), text: glpiText(r) };
-  const canShare = !!(navigator.canShare && navigator.canShare(shareData));
-  const extra = files.length - 1;
+function showReady(r, pdf) {
+  const base = fileBase(r);
+  const photoFiles = r.photos.map((p, i) => new File([p.blob], `${base}_photo-${i + 1}.jpg`, { type: 'image/jpeg' }));
+  const shareData = withPhotos => ({ files: withPhotos ? [pdf, ...photoFiles] : [pdf], title: `Laptop return ${assetId(r)} ${r.studentName}`.trim(), text: glpiText(r) });
+  const canShare = !!(navigator.canShare && navigator.canShare(shareData(false)));
+  const n = photoFiles.length;
   const d = sheet(`<div class="sheet-body alert">
     <div class="ready-icon">${ICON.done}</div>
     <h2>Report ready</h2>
-    <p>${esc(files[0].name)}${extra ? `<br>plus ${extra} photo${extra > 1 ? 's' : ''}` : ''}</p>
+    <p>${esc(pdf.name)}${n ? `<br><span class="fine">The PDF includes ${n} photo${n > 1 ? 's' : ''}. Its answers can be edited later.</span>` : '<br><span class="fine">Its answers can be edited later.</span>'}</p>
+    ${n && canShare ? `<div class="group" style="margin:-6px 0 16px;text-align:left"><label class="row" for="r-photos"><span class="grow">Also attach the original photos (${n})</span>
+      <input id="r-photos" type="checkbox" role="switch" class="switch"></label></div>` : ''}
     <div class="sheet-actions">
       ${canShare ? `<button class="btn btn-prominent btn-block" data-share>${ICON.share}Email or Share…</button>` : ''}
       <button class="btn ${canShare ? 'btn-gray' : 'btn-prominent'} btn-block" data-save>Save PDF</button>
@@ -1765,14 +1862,15 @@ function showReady(r, files) {
   $('[data-close]', d).onclick = () => d.close();
   $('[data-save]', d).onclick = () => {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(files[0]); a.download = files[0].name;
+    a.href = URL.createObjectURL(pdf); a.download = pdf.name;
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 30000);
     markSent();
   };
   const sh = $('[data-share]', d);
   if (sh) sh.onclick = async () => {
-    try { await navigator.share(shareData); await markSent(); d.close(); toast('Report sent'); }
+    const data = shareData(!!$('#r-photos', d)?.checked);
+    try { await navigator.share(data); await markSent(); d.close(); toast('Report sent'); }
     catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('Sharing didn’t work. Try Save PDF.'); } }
   };
 }
