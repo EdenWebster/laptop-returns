@@ -389,7 +389,8 @@ dialog.scanner::backdrop { background: #000; }
 .scan-box[data-state="reading"], .scan-box[data-state="confirm"] { --corner: #4BA3FF; }
 .scan-box[data-state="unclear"] { --corner: #FF9F0A; }
 .scan-box[data-state="found"] { --corner: #30D158; }
-.scan-box .c { position: absolute; width: 26px; height: 26px; border: 3.5px solid var(--corner); transition: border-color .2s; }
+.scan-box .c { position: absolute; width: 26px; height: 26px; border: 3.5px solid var(--corner); transition: border-color .35s; }
+.scan-state { transition: background .35s, color .35s; }
 .scan-box .scan-line { display: none; }
 .scan-box[data-state="reading"] .scan-line, .scan-box[data-state="confirm"] .scan-line { display: block; }
 .scan-box[data-state="found"] { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .58), inset 0 0 0 2px rgba(48, 209, 88, .55); }
@@ -399,7 +400,7 @@ dialog.scanner::backdrop { background: #000; }
 .scan-progress rect {
   fill: none; stroke: var(--corner); stroke-width: 3; stroke-linecap: round;
   stroke-dasharray: 100; stroke-dashoffset: 100;
-  transition: stroke-dashoffset .35s ease-out, stroke .2s;
+  transition: stroke .3s; /* the fill itself is animated smoothly from the script */
 }
 
 /* Status pill above the guide box */

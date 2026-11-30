@@ -1106,6 +1106,23 @@ const SCAN_STATES = {
   found: { icon: ICON.check, text: 'Got it' },
 };
 
+/* How sharp a crop is (variance of edges). Used to pick the clearest of the last few frames. */
+function sharpness(c) {
+  const s = shrinkTo(c, 60), w = s.width, h = s.height;
+  const d = s.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  let sum = 0, sum2 = 0, n = 0;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = (y * w + x) * 4;
+    const v = 4 * d[i] - d[i - 4] - d[i + 4] - d[i - w * 4] - d[i + w * 4];
+    sum += v; sum2 += v * v; n++;
+  }
+  return n ? sum2 / n - (sum / n) ** 2 : 0;
+}
+
+/* Minimum time each stage stays on screen, so you can see what's happening (ms). */
+const STAGE_MIN = { loading: 0, search: 400, still: 700, reading: 900, confirm: 800, unclear: 1200, found: 0 };
+const STEADY_NEED = 3;
+
 async function openScanner(mode = 'serial') {
   if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
     $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus();
@@ -1127,14 +1144,14 @@ async function openScanner(mode = 'serial') {
     </div>
     <p class="scan-hint">${mode === 'asset'
       ? 'Fit the asset label inside the box.'
-      : 'Fit the serial number inside the box. Hold about 15 cm away and use zoom. Too close and it blurs.<br><span class="scan-hint-tip">Laptop turns on? Scan it from System Settings → General → About instead.</span>'}</p>
+      : 'Fit the serial number inside the box. Hold about 15 cm away and use zoom. Too close and it blurs.<br><span class="scan-hint-tip">Tip: rest your elbows on the desk, or tap the round button to take a few quick shots.</span>'}</p>
     <div class="scan-bottom">
       <div class="big-model" hidden><em></em><i><span></span></i></div>
       <div class="zoom-row" role="radiogroup" aria-label="Zoom"></div>
       <div class="scan-result"><span class="scan-status">Starting camera…</span></div>
       <div class="scan-actions">
         <button class="text-btn" data-type>${ICON.keyboard}<span>Type</span></button>
-        <button class="shutter" data-shoot aria-label="Read now"><span></span></button>
+        <button class="shutter" data-shoot aria-label="Take a few shots and read them"><span></span></button>
         ${isIOS ? `<button class="text-btn" data-livetext>${ICON.scan}<span>Scan Text</span></button>` : '<span></span>'}
       </div>
     </div>`, () => stop(), 'scanner');
@@ -1142,12 +1159,19 @@ async function openScanner(mode = 'serial') {
   const video = $('video', d), stage = $('.scan-stage', d), box = $('.scan-box', d);
   const result = $('.scan-result', d), zoomRow = $('.zoom-row', d), torchBtn = $('[data-torch]', d);
   const stateIcon = $('.scan-state-icon', d), stateText = $('.scan-state-text', d);
-  let stream, track, running = true, frozen = false, digital = 1, busy = false;
-  let reads = [], best = null, lastThumb = null, steadyFrames = 0, misses = 0, state = '', shown = '';
-  const resetReads = () => { reads = []; best = null; misses = 0; };
+  let stream, track, running = true, frozen = false, digital = 1, busy = false, bursting = false;
+  let reads = [], best = null, lastThumb = null, steady = 0, misses = 0;
+  let frames = []; // recent crops: { c, t, sharp }
+  const resetReads = () => { reads = []; best = null; misses = 0; frames = []; };
 
-  /* The border draws itself around the box to show how close it is to a result:
-     filling while you hold still, then reading, checking, and complete when found. */
+  function stop() { running = false; cancelAnimationFrame(raf); stream?.getTracks().forEach(t => t.stop()); }
+  $('[data-close]', d).onclick = () => d.close();
+  $('[data-type]', d).onclick = () => { d.close(); setTimeout(() => $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus(), 50); };
+  const lt = $('[data-livetext]', d);
+  if (lt) lt.onclick = () => { d.close(); focusForScan(mode); }; // iPhone's own Scan Text, via the field
+
+  /* ---------- What you see: stages with a minimum time each, and a border that fills smoothly ----------
+     The detector below says what it *wants* to show; this part shows it at a pace you can follow. */
   const ring = $('.scan-progress', d), ringRect = $('rect', ring);
   function sizeRing() {
     const w = box.clientWidth, h = box.clientHeight;
@@ -1157,47 +1181,68 @@ async function openScanner(mode = 'serial') {
   sizeRing();
   window.addEventListener('resize', sizeRing);
   d.addEventListener('close', () => window.removeEventListener('resize', sizeRing));
-  function setProgress(p) { ringRect.style.strokeDashoffset = String(100 - Math.max(0, Math.min(100, p))); }
-  setProgress(0);
 
-  function setState(s) {
-    if (s === state) return;
-    state = s;
+  let shown = 'loading', shownSince = 0, want = 'loading', ringNow = 0, pendingFound = null, foundShown = '', foundTop = '', raf = 0, lastT = performance.now();
+  const ORDER = ['still', 'reading', 'confirm', 'found'];
+  function paintStage(s) {
+    shown = s; shownSince = performance.now();
     box.dataset.state = s;
-    const p = { loading: 0, search: 0, unclear: 0, reading: 45, confirm: 75, found: 100 }[s];
-    if (p !== undefined) setProgress(p);
     stateIcon.innerHTML = SCAN_STATES[s].icon;
     stateText.textContent = SCAN_STATES[s].text.replace('{label}', label);
+    const hint = hintFor[s];
+    if (hint !== undefined && !foundShown) result.innerHTML = `<span class="scan-status">${hint}</span>`;
   }
-  let lastHint = null;
-  function setStatus(html) { shown = ''; lastHint = null; result.innerHTML = `<span class="scan-status">${html}</span>`; }
   const hintFor = {
     search: `Line up the ${label} inside the box.`,
-    still: 'Keep the phone steady for a moment.',
-    reading: '',
-    confirm: 'Almost there. Keep holding steady.',
-    unclear: 'Try moving back a little, changing the zoom, or tilting to cut the glare.',
+    still: 'Hold steady…',
+    reading: 'Reading…',
+    confirm: 'Checking it matches…',
+    unclear: 'Can’t read it yet. Try moving back a little, a different zoom, or tilting to cut the glare.',
   };
-  function showHint(s) {
-    if (shown || hintFor[s] === undefined || lastHint === s) return;
-    setStatus(hintFor[s]);
-    lastHint = s;
+  function ringTarget(now) {
+    switch (shown) {
+      case 'still': return 6 + 24 * Math.min(1, steady / STEADY_NEED);
+      case 'reading': return Math.min(70, Math.max(30, ringNow) + 0.012 * (now - lastT)); // creeps forward while reading
+      case 'confirm': return Math.min(92, Math.max(70, ringNow) + 0.01 * (now - lastT));
+      case 'found': return 100;
+      default: return 0;
+    }
   }
-
-  function stop() { running = false; stream?.getTracks().forEach(t => t.stop()); }
-  $('[data-close]', d).onclick = () => d.close();
-  $('[data-type]', d).onclick = () => { d.close(); setTimeout(() => $(mode === 'asset' ? '#f-asset' : '#f-serial')?.focus(), 50); };
-  const lt = $('[data-livetext]', d);
-  if (lt) lt.onclick = () => { d.close(); focusForScan(mode); }; // iPhone's own Scan Text, via the field
+  function frame(now) {
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(100, now - lastT);
+    // Move to the next stage once the current one has been on screen long enough.
+    if (want !== shown && now - shownSince >= STAGE_MIN[shown]) {
+      if (want === 'found' && shown !== 'found') {
+        // Step through the stages rather than jumping straight to "Got it".
+        const i = ORDER.indexOf(shown);
+        paintStage(i < 0 ? 'still' : ORDER[i + 1]);
+      } else paintStage(want);
+    }
+    // Border: fills at a steady pace (about 2.5 s for a full lap), unwinds a bit faster.
+    const target = ringTarget(now);
+    const step = (target > ringNow ? 0.04 : 0.09) * dt;
+    ringNow = target > ringNow ? Math.min(target, ringNow + step) : Math.max(target, ringNow - step);
+    if (reduceMotion()) ringNow = target;
+    ringRect.style.strokeDashoffset = String(100 - ringNow);
+    lastT = now;
+    // Show the result once the border has gone all the way round.
+    if (shown === 'found' && ringNow >= 99.5 && pendingFound && foundShown !== pendingFound.list[0] + '|' + pendingFound.final) renderFound();
+  }
+  raf = requestAnimationFrame(frame);
+  function setWant(s) { if (!(foundShown && s !== 'found')) want = s; }
 
   function showFound(list, final) {
     if (!list.length) return;
+    pendingFound = { list, final };
+    want = 'found';
+  }
+  function renderFound() {
+    const { list, final } = pendingFound;
     const [top, ...rest] = list;
-    const key = (final ? 'F' : 'L') + top;
-    if (key === shown) return; // same answer; don't redraw under the user's finger
-    if (shown.slice(1) !== top) navigator.vibrate?.(30);
-    shown = key;
-    setState('found');
+    if (foundTop !== top) navigator.vibrate?.(30);
+    foundTop = top;
+    foundShown = top + '|' + final;
     result.innerHTML = `<div class="found">
       <span class="found-check">${ICON.check}</span>
       <span class="found-value mono">${esc(displayFor(mode, top))}</span>
@@ -1205,7 +1250,11 @@ async function openScanner(mode = 'serial') {
       ${rest.length ? `<div class="found-alt">${rest.map(v => `<button class="chip" data-use="${esc(v)}">${esc(displayFor(mode, v))}</button>`).join('')}</div>` : ''}
       <button class="text-link" data-retake>Not right? Scan again</button>`;
   }
-  function restart() { frozen = false; video.play(); resetReads(); shown = ''; state = ''; setState('search'); showHint('search'); }
+  function setStatus(html) { if (!foundShown) result.innerHTML = `<span class="scan-status">${html}</span>`; }
+  function restart() {
+    frozen = false; video.play(); resetReads(); steady = 0; lastThumb = null;
+    pendingFound = null; foundShown = ''; foundTop = ''; want = 'search'; paintStage('search');
+  }
   result.addEventListener('click', e => {
     const u = e.target.closest('[data-use]');
     if (u) { applyScan(r, mode, u.dataset.use); d.close(); return; }
@@ -1231,80 +1280,112 @@ async function openScanner(mode = 'serial') {
     return c; // raw crop; reading handles smoothing and contrast
   }
 
+  /* Read one crop with the fast model and, once downloaded, the big one. */
+  async function readCrop(c) {
+    const lines = await readLines(c);
+    const text = lines.map(l => l.text).join('\n');
+    let { list, cutOff } = safeCandidates(mode, lines);
+    if (ocrModels.big && running && /[A-Za-z0-9]{3,}/.test(text)) {
+      const big = safeCandidates(mode, await readLines(c, 'big'));
+      if (big.list.length) list = [...new Set([...big.list, ...list])];
+      cutOff = cutOff || big.cutOff;
+    }
+    return { list, cutOff, text };
+  }
+
+  /* ---------- The detector ----------
+     Software stabilisation: keep the last few frames and read the sharpest one that shows the
+     same view, and treat small wobbles as "still steady" instead of starting over. */
   async function loop() {
     if (!running) return;
-    let wait = 120;
-    if (!frozen && !busy && video.readyState >= 2) {
+    if (!frozen && !busy && !bursting && video.readyState >= 2) {
       busy = true;
       try {
         const c = grab(1000);
         if (c) {
-          // 1. Is the phone moving? Skip reading until it settles, and say so.
           const t = thumb(c), motion = motionBetween(t, lastThumb);
           lastThumb = t;
-          steadyFrames = motion < 0.3 ? steadyFrames + 1 : 0;
-          if (steadyFrames < 3) {
-            if (state !== 'found') { setState('still'); showHint('still'); setProgress(steadyFrames * 13); }
+          steady = motion < 0.4 ? Math.min(6, steady + 1) : Math.max(0, steady - 2);
+          frames.push({ c, t, sharp: sharpness(c) });
+          if (frames.length > 6) frames.shift();
+          if (steady < STEADY_NEED) {
+            setWant('still');
           } else {
-            // 2. Steady: read the text in the box.
-            if (state !== 'found' && state !== 'confirm') { setState('reading'); showHint('reading'); }
-            const lines = await readLines(c);
-            const text = lines.map(l => l.text).join('\n');
-            let { list, cutOff } = safeCandidates(mode, lines);
-            // When the big model is ready it reads the same frame too, and its answer wins.
-            if (ocrModels.big && running && !frozen && /[A-Za-z0-9]{3,}/.test(text)) {
-              const big = safeCandidates(mode, await readLines(c, 'big'));
-              if (big.list.length) list = [...new Set([...big.list, ...list])];
-              cutOff = cutOff || big.cutOff;
-            }
-            // If the phone moved while reading, this frame can't be trusted.
+            setWant(best ? 'confirm' : 'reading');
+            // Clearest recent frame that still shows the same view.
+            const pick = frames.filter(f => motionBetween(f.t, t) < 0.4).sort((a, b) => b.sharp - a.sharp)[0] || frames[frames.length - 1];
+            let { list, cutOff, text } = await readCrop(pick.c);
+            // A big move during the read makes this frame untrustworthy.
             const after = grab(1000);
-            if (after && motionBetween(t, thumb(after)) >= 0.3) { list = []; cutOff = false; steadyFrames = 0; }
-            if (running && !frozen) {
-              if (cutOff && !list.length && state !== 'found') {
-                setState('unclear'); setStatus('Part of the number is outside the box. Move back a little or zoom out so it all fits.');
+            if (after && motionBetween(pick.t, thumb(after)) >= 0.55) { list = []; cutOff = false; steady = Math.max(0, steady - 2); }
+            if (running && !frozen && !bursting) {
+              if (cutOff && !list.length) {
+                setWant('unclear'); setStatus('Part of the number is outside the box. Move back a little or zoom out so it all fits.');
               } else if (list.length) {
                 misses = 0;
                 reads.push(list[0]); // one vote per frame; two frames must agree
                 while (reads.length > 10) reads.shift();
                 best = consensus(reads, best);
                 if (best) showFound([best], false);
-                else if (state !== 'found') { setState('confirm'); showHint('confirm'); }
-              } else if (state !== 'found') {
+                else setWant('confirm');
+              } else {
                 const hasText = /[A-Za-z0-9]{3,}/.test(text);
                 misses = hasText ? misses + 1 : 0;
-                if (!hasText) { setState('search'); showHint('search'); }
-                else if (misses >= 5) { setState('unclear'); showHint('unclear'); }
+                if (!hasText) setWant('search');
+                else if (misses >= 5) setWant('unclear');
               }
             }
-            wait = 60;
           }
         }
       } catch (e) {
         console.error(e);
-        if (!paddle) { // the text reader itself couldn't load; stop trying
-          if (running && !frozen) setStatus(navigator.onLine ? 'Couldn’t start the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
+        if (!paddle) {
+          setStatus(navigator.onLine ? 'Couldn’t start the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
           busy = false; return;
         }
       }
       busy = false;
     }
-    if (running) setTimeout(loop, wait);
+    if (running) setTimeout(loop, 110);
   }
 
+  /* Round button: take a quick burst of shots, read the three sharpest, and go with the
+     answer they agree on. Easier than holding perfectly still. */
   $('[data-shoot]', d).onclick = async () => {
-    const c = grab(2000);
-    if (!c || !paddle) return;
+    if (!paddle || bursting) return;
+    bursting = true;
+    while (busy) await new Promise(res => setTimeout(res, 30));
+    pendingFound = null; foundShown = ''; foundTop = ''; want = 'still'; paintStage('still');
+    setStatus('Taking a few shots. Hold it there…');
+    const shots = [];
+    for (let i = 0; i < 10 && running; i++) {
+      const c = grab(1400);
+      if (c) shots.push({ c, sharp: sharpness(c) });
+      steady = Math.min(STEADY_NEED, i / 3);
+      await new Promise(res => setTimeout(res, 90));
+    }
+    if (!running) return;
     frozen = true; video.pause();
-    shown = ''; state = ''; setState('reading'); setStatus('Reading the frozen picture…');
+    want = 'reading'; setStatus('Reading the clearest shots…');
+    const votes = new Map();
     try {
-      const which = ocrModels.big ? 'big' : 'fast';
-      const a = safeCandidates(mode, await readLines(c, which)), b = safeCandidates(mode, await readLines(c, 'fast'));
-      const list = [...new Set([...a.list, ...b.list])];
-      if (!running) return;
-      if (list.length) showFound(list, true);
-      else { setState('unclear'); result.innerHTML = `<span class="scan-status">Couldn’t read it. Move back a little, zoom in, and keep it inside the box.</span><button class="text-link" data-retake>Try again</button>`; }
-    } catch (e) { console.error(e); setStatus('Couldn’t read that. Tap Type to enter it.'); }
+      for (const s of shots.sort((a, b) => b.sharp - a.sharp).slice(0, 3)) {
+        const { list } = await readCrop(s.c);
+        list.forEach((v, i) => votes.set(v, (votes.get(v) || 0) + (i === 0 ? 2 : 1)));
+        if (!running) return;
+        want = 'confirm';
+      }
+    } catch (e) { console.error(e); }
+    bursting = false;
+    const sorted = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+    // Keep the winner, plus other answers only if they had real support and aren't just a
+    // shorter piece of the winner (a partly cut-off read).
+    const ranked = sorted.filter(([v, n], i) => i === 0 || (n >= 2 && !sorted[0][0].includes(v))).map(([v]) => v);
+    if (ranked.length) showFound(ranked.slice(0, 3), true);
+    else {
+      want = 'unclear';
+      result.innerHTML = `<span class="scan-status">Couldn’t read it. Move back a little, try another zoom, and keep it inside the box.</span><button class="text-link" data-retake>Try again</button>`;
+    }
   };
 
   function setupZoom() {
@@ -1316,7 +1397,7 @@ async function openScanner(mode = 'serial') {
       if (hw) { try { await track.applyConstraints({ advanced: [{ zoom: z }] }); } catch { /* ignore */ } digital = 1; }
       else { digital = z; video.style.transform = `scale(${z})`; }
       $$('button', zoomRow).forEach(b => b.setAttribute('aria-checked', String(+b.dataset.z === z)));
-      resetReads(); lastThumb = null; steadyFrames = 0;
+      resetReads(); lastThumb = null; steady = 0;
     };
     zoomRow.innerHTML = opts.map(z => `<button role="radio" aria-checked="false" data-z="${z}">${z}×</button>`).join('');
     zoomRow.onclick = e => { const b = e.target.closest('[data-z]'); if (b) apply(+b.dataset.z); };
@@ -1331,7 +1412,7 @@ async function openScanner(mode = 'serial') {
     if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
   }
 
-  setState('loading');
+  paintStage('loading');
   try {
     stream = await openBackCamera();
     if (!running) { stream.getTracks().forEach(t => t.stop()); return; }
@@ -1345,12 +1426,12 @@ async function openScanner(mode = 'serial') {
         await getPaddle(p => { if (running) setStatus(`Downloading the text reader… ${Math.round(p * 100)}%<br><small>About 20 MB, first time only. After this it works offline.</small>`); });
       } catch (e) {
         console.error(e);
-        if (running) setStatus(navigator.onLine ? 'Couldn’t load the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
+        setStatus(navigator.onLine ? 'Couldn’t load the text reader. Tap Type to enter it.' : 'The first scan needs internet to download the text reader. Tap Type for now.');
         return;
       }
     }
     if (!running) return;
-    setState('search'); showHint('search');
+    want = 'search';
     loop();
     // Fetch the big, more accurate model in the background; scanning works meanwhile.
     if (!ocrModels.big) {
