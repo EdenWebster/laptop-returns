@@ -200,7 +200,17 @@ const isDesk = () => shellMode === 'desk';
 const sideEl = () => (isDesk() ? $('#side') : app);
 const mainEl = () => (isDesk() ? $('#main') : app);
 
+let updateReady = false;
+async function reloadIfUpdated() {
+  if (!updateReady || document.querySelector('dialog[open]') || cam.sid) return false;
+  updateReady = false;
+  await saveNow();
+  location.reload();
+  return true;
+}
+
 async function route() {
+  if (await reloadIfUpdated()) return;
   await saveNow();
   const link = location.hash.match(/^#\/pair\/([A-Za-z0-9_-]{24,})$/);
   if (link) { current = null; shellMode = null; app.className = ''; renderPhoneCamera(link[1]); return; }
@@ -2235,6 +2245,11 @@ function showReady(r, pdf) {
 /* ---------- Start ---------- */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('Offline support unavailable', e));
+  // When a new version of the app has been downloaded, switch to it straight away (after saving),
+  // unless a sheet such as the signature pad is open: then switch on the next screen change.
+  if (navigator.serviceWorker.controller) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => { updateReady = true; reloadIfUpdated(); });
+  }
 }
 resumePair();
 route();
