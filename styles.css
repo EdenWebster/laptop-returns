@@ -639,3 +639,5 @@ dialog.sheet.sheet-wide { max-width: 900px; }
   .desk .toolbar { left: 420px; }
   body:has(#app.desk) .toast { left: calc(50% + 210px); }
 }
+.sent-tick { color: var(--good); }
+.scan-btn[disabled] { opacity: .4; cursor: default; }
