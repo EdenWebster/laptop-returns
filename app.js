@@ -790,6 +790,7 @@ function openPhoto(id) {
 const SIG_W = 2.6;
 const penWidth = e => (e.pointerType === 'pen' && e.pressure > 0 ? 0.9 + Math.min(1, e.pressure) * 3.6 : SIG_W);
 function openSignature(penMode = false) {
+  if (penMode) { openPenSignature(); return; }
   const r = current;
   const d = sheet(`<div class="sheet-body sig-sheet${penMode ? ' pen-mode' : ''}">
     <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>${penMode ? 'Sign with Pen Tablet' : 'Student Signature'}</h2><button class="link strong" data-save>Done</button></div>
@@ -1240,6 +1241,135 @@ app.addEventListener('change', e => {
   e.target.value = '';
   sendFromPhone(files);
 });
+
+/* Pen tablet signing. A screenless tablet like an XP-Pen covers the whole screen, so a small box is
+   hard to hit. Here the page goes full screen and the whole screen (so the whole tablet) becomes the
+   signing area: every pen stroke, wherever it lands, is drawn shrunk into the box in the middle.
+   The box has the same shape as the screen, so the signature isn't stretched. */
+function openPenSignature() {
+  const r = current;
+  const d = sheet(`<div class="pen-full">
+    <div class="pen-bar">
+      <button class="pen-btn" data-cancel>Cancel</button>
+      <div class="pen-status" data-pen-status role="status">${ICON.tablet}<span><strong>Waiting for the pen.</strong> Sign anywhere on the tablet. It all goes into the box.</span></div>
+      <button class="pen-btn" data-clear>Clear</button>
+      <button class="pen-btn strong" data-save>Done</button>
+    </div>
+    <div class="pen-stage">
+      <p class="agreement">${AGREEMENT}</p>
+      <div class="pen-box"><canvas role="img" aria-label="Signature box. Sign anywhere on the pen tablet."></canvas>
+        <span class="sig-line">Sign above the line</span><i class="pen-dot" hidden></i></div>
+    </div>
+  </div>`, null, 'pen-sheet');
+  const c = $('canvas', d), ctx = c.getContext('2d'), box = $('.pen-box', d), dot = $('.pen-dot', d);
+  // Strokes are kept as fractions of the box (-0.5 to 0.5), so they redraw correctly at any size.
+  let drawing = false, strokes = [], padW = 0, padH = 0, sawPen = false, sawMouse = false;
+  const fit = () => box.style.setProperty('--ar', String(window.innerWidth / Math.max(1, window.innerHeight)));
+  const line = (a, b) => {
+    ctx.lineWidth = (a.w + b.w) / 2;
+    ctx.beginPath();
+    ctx.moveTo((a.x + 0.5) * padW, (a.y + 0.5) * padH);
+    ctx.lineTo((b.x + 0.5) * padW, (b.y + 0.5) * padH);
+    ctx.stroke();
+  };
+  const paint = () => {
+    const rect = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    if (!rect.width || !rect.height) return;
+    padW = rect.width; padH = rect.height;
+    c.width = Math.round(rect.width * dpr); c.height = Math.round(rect.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, padW, padH);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+    for (const st of strokes) {
+      if (st.length === 1) line(st[0], { ...st[0], x: st[0].x + 0.0005 });
+      for (let i = 1; i < st.length; i++) line(st[i - 1], st[i]);
+    }
+  };
+  const relayout = () => { fit(); requestAnimationFrame(paint); };
+  // The whole window maps onto the box.
+  const pt = e => ({ x: e.clientX / window.innerWidth - 0.5, y: e.clientY / window.innerHeight - 0.5, w: penWidth(e) });
+  const status = $('[data-pen-status]', d);
+  const setStatus = () => {
+    if (sawPen) { status.className = 'pen-status ok'; status.lastElementChild.innerHTML = '<strong>Pen connected.</strong> Sign anywhere on the tablet. Press harder for a thicker line.'; }
+    else if (sawMouse) { status.className = 'pen-status warn'; status.lastElementChild.innerHTML = '<strong>Drawing like a mouse.</strong> If pressing harder doesn’t thicken the line, turn on <strong>Windows Ink</strong> in the XP-Pen app.'; }
+  };
+  const showDot = e => {
+    const q = pt(e);
+    dot.hidden = false;
+    dot.style.transform = `translate(${(q.x + 0.5) * padW}px, ${(q.y + 0.5) * padH}px)`;
+  };
+  const onDown = e => {
+    if (e.target.closest('button') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.pointerType === 'pen') sawPen = true; else if (e.pointerType === 'mouse') sawMouse = true;
+    setStatus();
+    drawing = true; e.preventDefault();
+    strokes.push([pt(e)]);
+    line(strokes[strokes.length - 1][0], { ...strokes[strokes.length - 1][0], x: strokes[strokes.length - 1][0].x + 0.0005 });
+    try { d.setPointerCapture(e.pointerId); } catch { /* keep drawing even if capture isn't allowed */ }
+  };
+  const onMove = e => {
+    if (e.pointerType === 'pen') { if (!sawPen) { sawPen = true; setStatus(); } showDot(e); }
+    if (!drawing) return;
+    const st = strokes[strokes.length - 1], evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of evs.length ? evs : [e]) {
+      const q = pt(ev), prev = st[st.length - 1];
+      q.w = prev.w * 0.6 + q.w * 0.4; // smooth sudden pressure jumps
+      st.push(q); line(prev, q);
+    }
+  };
+  const onUp = () => { drawing = false; };
+  d.addEventListener('pointerdown', onDown);
+  d.addEventListener('pointermove', onMove);
+  d.addEventListener('pointerup', onUp);
+  d.addEventListener('pointercancel', onUp);
+  d.addEventListener('pointerleave', () => { dot.hidden = true; });
+  // Full screen makes the browser window the same size as the screen the tablet is mapped to.
+  let wentFull = false;
+  const root = document.documentElement;
+  if (root.requestFullscreen && !document.fullscreenElement) {
+    root.requestFullscreen({ navigationUI: 'hide' }).then(() => { wentFull = true; }).catch(() => {});
+  }
+  const ro = new ResizeObserver(() => requestAnimationFrame(paint));
+  ro.observe(c);
+  window.addEventListener('resize', relayout);
+  d.addEventListener('close', () => {
+    ro.disconnect();
+    window.removeEventListener('resize', relayout);
+    if (wentFull && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  });
+  relayout();
+  $('[data-clear]', d).onclick = () => { strokes = []; paint(); };
+  $('[data-cancel]', d).onclick = () => d.close();
+  $('[data-save]', d).onclick = async () => {
+    if (strokes.length) {
+      r.signature = cropSignature(c);
+      r.signedAt = new Date().toISOString();
+      if (current === r) { await saveNow(); renderReport(); }
+      toast('Signature saved');
+    }
+    d.close();
+  };
+}
+
+/* Trim the empty space around a signature, so it fills the line on the PDF. */
+function cropSignature(c) {
+  const x = c.getContext('2d'), { width: W, height: H } = c;
+  const px = x.getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) {
+    const k = (y * W + i) * 4;
+    if (px[k] < 200) { if (i < x0) x0 = i; if (i > x1) x1 = i; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) return c.toDataURL('image/png');
+  const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.06) + 8;
+  x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+  const out = document.createElement('canvas');
+  out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+  const o = out.getContext('2d');
+  o.fillStyle = '#fff'; o.fillRect(0, 0, out.width, out.height);
+  o.drawImage(c, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+  return out.toDataURL('image/png');
+}
 
 /* ---------- Text reading (OCR). Downloads once, then works offline. ---------- */
 const scripts = {};
@@ -2208,9 +2338,11 @@ async function buildPdf(r) {
   y += agree.length * 4.4 + 4;
   if (r.signature) {
     const img = await new Promise(res => { const i = new Image(); i.onload = () => res(i); i.src = r.signature; });
-    const h = 22, w = Math.min(90, h * img.naturalWidth / img.naturalHeight);
-    doc.addImage(r.signature, 'PNG', M, y, w, h);
-    y += h;
+    const ar = img.naturalWidth / img.naturalHeight;
+    let h = 22, w = h * ar;
+    if (w > 90) { w = 90; h = w / ar; }
+    doc.addImage(r.signature, 'PNG', M, y + 22 - h, w, h);
+    y += 22;
   } else {
     y += 16;
   }
