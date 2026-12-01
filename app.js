@@ -62,6 +62,9 @@ const ICON = {
   alert: svg('<path d="M10.3 4.3L2.7 18a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0z"/><path d="M12 10v4M12 17.3v.2"/>'),
   dollar: svg('<circle cx="12" cy="12" r="9"/><path d="M14.8 9.4c-.5-1-1.6-1.6-2.8-1.6-1.6 0-2.8.9-2.8 2.1 0 2.9 5.8 1.5 5.8 4.4 0 1.2-1.3 2.2-3 2.2-1.3 0-2.5-.6-3-1.7M12 6.2v1.6M12 16.5v1.4"/>'),
   wrench: svg('<path d="M14.7 6.3a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3z"/><path d="M14.7 6.3L17.5 3.5a4.5 4.5 0 0 1 3 3l-2.8 2.8"/>'),
+  tablet: svg('<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><rect x="6" y="8" width="12" height="8" rx="1"/><path d="M19.5 2.5l-5 7"/>'),
+  phone: svg('<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/>'),
+  qr: svg('<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM18 18h2.5v2.5H18zM14 18.5v2M20.5 14v2"/>'),
   pen: svg('<path d="M3.5 20.5c2.5-.6 3.6-4.6 5.6-4.6 1.8 0 1.2 3.6 3 3.6 1.5 0 2-1.8 3.4-1.8"/><path d="M14.5 3.5l3 3-7.2 7.2H7.3v-3z"/>'),
   bezel: svg('<rect x="3" y="4" width="18" height="13" rx="2"/><rect x="6.2" y="7" width="11.6" height="7" rx=".6"/><path d="M3 10.5l3.2.9M17.8 11.5l3.2 1.8"/>'),
   trackpad: svg('<rect x="5" y="3.5" width="14" height="17" rx="2.6"/><path d="M10 8l2 3-1.6 2 2.2 3.5"/>'),
@@ -167,25 +170,66 @@ async function saveNow() {
   clearTimeout(saveTimer);
   if (!current) return;
   current.updatedAt = new Date().toISOString();
-  try { await db.put(current); } catch (e) { console.error(e); toast('Couldn’t save on this device'); }
+  try { await db.put(current); } catch (e) { console.error(e); toast('Couldn’t save on this device'); return; }
+  // On a wide screen the list stays visible next to the form, so keep it up to date.
+  if (isDesk() && $('#lists')) {
+    const i = homeReports.findIndex(x => x.id === current.id);
+    if (i >= 0) homeReports[i] = current; else homeReports.unshift(current);
+    homeReports.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    renderLists();
+  }
+  pairSendTarget();
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
 window.addEventListener('pagehide', saveNow);
 
+/* Wide screens (a PC or laptop) get two panes: the returns list on the left, the open return on
+   the right. Phones and narrow windows keep the one-screen-at-a-time layout. */
+const wide = matchMedia('(min-width: 1000px)');
+let shellMode = null;
+function shell() {
+  const mode = wide.matches ? 'desk' : 'phone';
+  if (mode !== shellMode) {
+    shellMode = mode;
+    app.className = mode === 'desk' ? 'desk' : '';
+    app.innerHTML = mode === 'desk' ? '<aside id="side" class="desk-side" aria-label="Returns"></aside><div id="main" class="desk-main"></div>' : '';
+  }
+  return mode === 'desk';
+}
+const isDesk = () => shellMode === 'desk';
+const sideEl = () => (isDesk() ? $('#side') : app);
+const mainEl = () => (isDesk() ? $('#main') : app);
+
 async function route() {
   await saveNow();
+  const link = location.hash.match(/^#\/pair\/([A-Za-z0-9_-]{24,})$/);
+  if (link) { current = null; shellMode = null; app.className = ''; renderPhoneCamera(link[1]); return; }
+  stopPhoneCamera();
+  const desk = shell();
   const m = location.hash.match(/^#\/r\/(.+)$/);
   if (m) {
     const r = await db.get(decodeURIComponent(m[1]));
     if (!r) { location.replace('#/'); return; }
     current = r;
+    if (desk) await renderHome();
     renderReport(true);
   } else {
     current = null;
     await renderHome();
+    if (desk) renderDeskEmpty();
   }
+  pairSendTarget();
 }
 window.addEventListener('hashchange', route);
+wide.addEventListener('change', () => { shellMode = null; route(); });
+
+function renderDeskEmpty() {
+  revokeAll();
+  document.title = 'Laptop Returns';
+  $('#main').innerHTML = `<div class="desk-empty"><div class="empty-icon">${ICON.laptop}</div>
+    <p><strong>No return open</strong><br>Pick a return on the left, or start a new one.</p>
+    <button class="btn btn-prominent" data-act="new">${ICON.plus}New Return</button></div>`;
+}
 
 /* ---------- Home ---------- */
 let homeReports = [];
@@ -205,7 +249,7 @@ function returnRow(r) {
   const ids = [assetId(r) || 'No asset number', r.serial].filter(Boolean).join(' · ');
   const status = r.exportedAt ? '' : (CONDITION[r.condition] || 'Not assessed');
   return `<li class="swipe-row"><button type="button" class="swipe-delete" data-act="swipe-delete" data-id="${esc(r.id)}" tabindex="-1" aria-label="Delete return for ${esc(r.studentName || 'unnamed student')}">${ICON.trash}<span>Delete</span></button>
-    <a class="row row-link return-row swipe-content" href="#/r/${encodeURIComponent(r.id)}">
+    <a class="row row-link return-row swipe-content${current?.id === r.id ? ' is-active' : ''}" href="#/r/${encodeURIComponent(r.id)}"${current?.id === r.id ? ' aria-current="page"' : ''}>
     <span class="row-badge-icon cond-${condClass(r)}" aria-hidden="true">${ICON.laptop}</span>
     <span class="row-main"><span class="row-title">${esc(r.studentName || 'Unnamed student')}</span>
       <span class="row-sub">${esc(ids)}</span></span>
@@ -229,13 +273,14 @@ function renderLists() {
 }
 
 async function renderHome() {
-  revokeAll();
+  if (!isDesk()) revokeAll(); // on a wide screen the open return's photos are still showing
+  const side = sideEl(), keep = side.scrollTop;
   homeReports = (await db.all()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const openCount = homeReports.filter(r => !r.exportedAt).length;
-  document.title = 'Laptop Returns';
+  if (!current) document.title = 'Laptop Returns';
   const sentCount = homeReports.length - openCount;
   const filterBtn = (k, t, n) => `<button type="button" role="radio" aria-checked="${homeFilter === k}" data-filter="${k}">${t}${n !== undefined ? ` <span class="seg-count">${n}</span>` : ''}</button>`;
-  app.innerHTML = `
+  side.innerHTML = `
     <header class="home-head">
       <div class="home-title-row">
         <div><h1 class="large-title">Returns</h1>
@@ -251,7 +296,7 @@ async function renderHome() {
       <div id="lists"></div>
     </main>`;
   renderLists();
-  window.scrollTo(0, 0);
+  if (isDesk()) side.scrollTop = keep; else window.scrollTo(0, 0);
 }
 
 /* ---------- Report form ---------- */
@@ -339,12 +384,13 @@ function sectionDamage(r) {
 }
 
 function sectionPhotos(r) {
-  return `<section>${secHead(r.condition === 'good' ? '' : 'photos', ICON.camera, 'Photos', r.photos.length ? `<span class="sec-count">${r.photos.length}</span>` : '')}
+  return `<section id="sec-photos">${secHead(r.condition === 'good' ? '' : 'photos', ICON.camera, 'Photos', r.photos.length ? `<span class="sec-count">${r.photos.length}</span>` : '')}
     <div class="group"><div class="photo-grid">
     ${r.photos.map((p, i) => `<button type="button" class="thumb" data-act="photo" data-id="${p.id}" aria-label="Photo ${i + 1}${p.caption ? ': ' + esc(p.caption) : ''}">
       <img src="${objURL(p.blob)}" alt="">${p.caption ? `<span class="note-dot">${ICON.note}</span>` : ''}</button>`).join('')}
     <label class="thumb add">${ICON.camera}<span>Take photo</span><input type="file" accept="image/*" capture="environment" data-photo-input class="vh"></label>
-    <label class="thumb add">${ICON.photo}<span>Library</span><input type="file" accept="image/*" multiple data-photo-input class="vh"></label>
+    <label class="thumb add">${ICON.photo}<span>${finePointer() ? 'From computer' : 'Library'}</span><input type="file" accept="image/*" multiple data-photo-input class="vh"></label>
+    ${finePointer() ? `<button type="button" class="thumb add" data-act="pair">${ICON.phone}<span>${pair.sid ? 'Phone linked' : 'From phone'}</span></button>` : ''}
   </div></div><p class="group-footer">${r.photos.length ? 'Tap a photo to add a note or remove it.' : 'Photograph each area of damage. Photos go into the PDF.'}</p></section>`;
 }
 
@@ -383,7 +429,10 @@ function sectionTech(r) {
   </div></section>`;
 }
 
+/* A computer with a mouse or pen gets a second button for a pen tablet (e.g. XP-Pen). */
+const finePointer = () => matchMedia('(any-pointer: fine)').matches;
 function sectionSign(r) {
+  const penBtn = finePointer() ? `<button type="button" class="row center" data-act="sign-pen">${ICON.tablet.replace('<svg', '<svg class="inline-icon"')}${r.signature ? 'Sign Again with Pen Tablet' : 'Sign with Pen Tablet'}</button>` : '';
   return `<section>${secHead('', ICON.pen, 'Student sign-off', '<span class="sec-optional">Optional</span>')}<div class="group">
     <div class="row"><p class="agreement">${AGREEMENT}</p></div>
     ${r.signature
@@ -391,7 +440,8 @@ function sectionSign(r) {
          <div class="row"><span class="grow">Signed</span><span class="value">${fmtLong(r.signedAt)}</span></div>
          <button type="button" class="row center" data-act="sign">Sign Again</button>`
       : `<button type="button" class="row center" data-act="sign">${ICON.pen.replace('<svg', '<svg class="inline-icon"')}Add Student Signature</button>`}
-  </div><p class="group-footer">Skip this if the student signs the printed form.</p></section>`;
+    ${penBtn}
+  </div><p class="group-footer">Skip this if the student signs the printed form.${penBtn ? ' A pen tablet such as an XP-Pen works once its normal driver is installed. No pairing needed.' : ''}</p></section>`;
 }
 
 function renderReport(top = false) {
@@ -399,10 +449,10 @@ function renderReport(top = false) {
   const y = window.scrollY;
   revokeAll();
   document.title = (r.studentName || 'New Return') + ' · Laptop Returns';
-  app.innerHTML = `
+  mainEl().innerHTML = `
     <header class="nav bordered"><div class="nav-inner">
       <a class="back" href="#/">${ICON.back}<span>Returns</span></a>
-      <span class="nav-title" id="nav-title">${esc(r.studentName || 'New Return')}</span><span></span></div></header>
+      <span class="nav-title" id="nav-title">${esc(r.studentName || 'New Return')}</span>${pairChip()}</div></header>
     <main class="page with-toolbar">
       <section class="tag-card" id="tag" aria-label="Return summary">${tagHTML(r)}</section>
       ${sectionDetails(r)}${sectionChecklist(r)}${sectionCondition(r)}${sectionDamage(r)}${sectionPhotos(r)}${sectionCosts(r)}${sectionTech(r)}${sectionSign(r)}
@@ -467,10 +517,11 @@ app.addEventListener('click', e => {
 
 async function deleteFromList(id) {
   const r = homeReports.find(x => x.id === id);
-  const ok = await confirmSheet({ title: `Delete ${r?.studentName ? r.studentName + '’s return' : 'this return'}?`, message: 'The form, photos and signature will be removed from this phone. This can’t be undone.', confirm: 'Delete Return', destructive: true });
+  const ok = await confirmSheet({ title: `Delete ${r?.studentName ? r.studentName + '’s return' : 'this return'}?`, message: 'The form, photos and signature will be removed from this device. This can’t be undone.', confirm: 'Delete Return', destructive: true });
   if (!ok) { closeSwipes(); return; }
   await db.del(id);
   toast('Return deleted');
+  if (current?.id === id) { current = null; location.hash = '#/'; return; }
   await renderHome();
 }
 
@@ -553,12 +604,14 @@ app.addEventListener('click', async e => {
     case 'hide-coach': hideCoach(); break;
     case 'photo': openPhoto(b.dataset.id); break;
     case 'sign': openSignature(); break;
+    case 'sign-pen': openSignature(true); break;
+    case 'pair': openPairSheet(); break;
     case 'next-step': $(`[data-step="${b.dataset.stepTarget}"]`)?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' }); break;
     case 'reset-final': current.finalCost = ''; queueSave(); updateCosts(); updateTag(); toast('Final cost recalculated'); break;
     case 'glpi': copyText(glpiText(current)).then(ok => toast(ok ? 'Copied. Paste it into the GLPI ticket.' : 'Couldn’t copy on this device')); break;
     case 'export': exportReport(b); break;
     case 'delete': {
-      const ok = await confirmSheet({ title: 'Delete this return?', message: 'The form, photos and signature will be removed from this phone. This can’t be undone.', confirm: 'Delete Return', destructive: true });
+      const ok = await confirmSheet({ title: 'Delete this return?', message: 'The form, photos and signature will be removed from this device. This can’t be undone.', confirm: 'Delete Return', destructive: true });
       if (ok) { const id = current.id; current = null; await db.del(id); location.hash = '#/'; toast('Return deleted'); }
       break;
     }
@@ -625,13 +678,13 @@ async function openSettings() {
     <p class="group-footer">Filled in for you when Charging cable or Power adapter is set to Missing.</p>
 
     <h3 class="group-header">Storage</h3><div class="group">
-      <div class="row set-row">${tile(ICON.tray, '#8E8E93')}<span class="grow">Returns on this phone</span><span class="value">${all.length}</span></div>
+      <div class="row set-row">${tile(ICON.tray, '#8E8E93')}<span class="grow">Returns on this device</span><span class="value">${all.length}</span></div>
       <div class="row set-row">${tile(ICON.scan, '#0A84FF')}<span class="grow">Scanner<span class="row-hint" id="s-scan-note">${scannerReady() ? 'Downloaded and works offline' : 'Downloads the first time you scan (about 105 MB)'}</span></span>
         ${scannerReady() ? `<span class="value">Ready</span>` : `<button type="button" class="pill-btn" data-dl>${ICON.download}Get</button>`}</div>
       ${sent.length ? `<button type="button" class="row set-row destructive-row" data-clear-sent>${tile(ICON.trash, '#FF3B30')}<span class="grow">Delete exported returns</span><span class="value">${sent.length}</span></button>` : ''}
     </div>
 
-    <div class="privacy-note">${ICON.lock}<p>Everything is saved only on this phone. Nothing is uploaded until you export a report and send it yourself.</p></div>
+    <div class="privacy-note">${ICON.lock}<p>Everything is saved only on this device. Nothing is uploaded until you export a report and send it yourself. Photos sent from a paired phone pass through a private link and are deleted as soon as they arrive.</p></div>
   </div>`, () => {
     settings = {
       technician: $('#s-tech', d).value.trim(), org: $('#s-org', d).value.trim(),
@@ -657,12 +710,13 @@ async function openSettings() {
   };
   const cs = $('[data-clear-sent]', d);
   if (cs) cs.onclick = async () => {
-    const ok = await confirmSheet({ title: `Delete ${sent.length} exported return${sent.length > 1 ? 's' : ''}?`, message: 'Returns you’ve already exported are removed from this phone, with their photos and signatures. Returns in progress are kept. This can’t be undone.', confirm: 'Delete', destructive: true });
+    const ok = await confirmSheet({ title: `Delete ${sent.length} exported return${sent.length > 1 ? 's' : ''}?`, message: 'Returns you’ve already exported are removed from this device, with their photos and signatures. Returns in progress are kept. This can’t be undone.', confirm: 'Delete', destructive: true });
     if (!ok) return;
     for (const r of sent) await db.del(r.id);
     d.close();
     toast(`${sent.length} exported return${sent.length > 1 ? 's' : ''} deleted`);
-    if (!current) renderHome();
+    if (current && sent.some(x => x.id === current.id)) { current = null; location.hash = '#/'; }
+    else if (!current || isDesk()) renderHome();
   };
 }
 
@@ -718,23 +772,33 @@ function openPhoto(id) {
   $('[data-del]', d).onclick = () => d.close('delete');
 }
 
-/* ---------- Signature ---------- */
-function openSignature() {
+/* ---------- Signature ----------
+   Works with a finger, a mouse, or a pen tablet. A pen tablet (XP-Pen, Wacom…) shows up in the
+   browser as a "pen" pointer that reports how hard it's pressed, so lines get thicker with pressure.
+   No special software is needed beyond the tablet's own driver. */
+const SIG_W = 2.6;
+const penWidth = e => (e.pointerType === 'pen' && e.pressure > 0 ? 0.9 + Math.min(1, e.pressure) * 3.6 : SIG_W);
+function openSignature(penMode = false) {
   const r = current;
-  const d = sheet(`<div class="sheet-body sig-sheet">
-    <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>Student Signature</h2><button class="link strong" data-save>Done</button></div>
+  const d = sheet(`<div class="sheet-body sig-sheet${penMode ? ' pen-mode' : ''}">
+    <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>${penMode ? 'Sign with Pen Tablet' : 'Student Signature'}</h2><button class="link strong" data-save>Done</button></div>
     <div class="sig-wrap">
       <p class="agreement">${AGREEMENT}</p>
       <div class="sig-col">
-        <div class="sig-pad"><canvas role="img" aria-label="Signature pad. Sign with your finger."></canvas><span class="sig-line">Sign above the line</span></div>
+        ${penMode ? `<div class="pen-status" data-pen-status role="status">${ICON.tablet}<span><strong>Waiting for the pen.</strong> Touch the tablet with the pen and sign in the white box.</span></div>` : ''}
+        <div class="sig-pad"><canvas role="img" aria-label="Signature pad. Sign with ${penMode ? 'the pen' : 'your finger, a mouse or a pen'}."></canvas><span class="sig-line">Sign above the line</span></div>
         <button class="link" data-clear>Clear</button>
       </div>
     </div>
-  </div>`);
+  </div>`, null, penMode ? 'sheet sheet-wide' : 'sheet');
   const c = $('canvas', d), ctx = c.getContext('2d');
-  // The signature is kept as strokes (lists of points), so it can be redrawn whenever the pad
-  // changes size, e.g. when the phone is turned to landscape, and stay under your finger.
-  let drawing = false, strokes = [], padW = 0, padH = 0;
+  // The signature is kept as strokes (lists of points with a line width), so it can be redrawn
+  // whenever the pad changes size, e.g. when the phone is turned to landscape.
+  let drawing = false, strokes = [], padW = 0, padH = 0, sawPen = false, sawMouse = false;
+  const line = (a, b) => {
+    ctx.lineWidth = (a.w + b.w) / 2;
+    ctx.beginPath(); ctx.moveTo(a.x + padW / 2, a.y + padH / 2); ctx.lineTo(b.x + padW / 2, b.y + padH / 2); ctx.stroke();
+  };
   const paint = () => {
     const rect = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
     if (!rect.width || !rect.height) return;
@@ -742,13 +806,11 @@ function openSignature() {
     c.width = Math.round(rect.width * dpr); c.height = Math.round(rect.height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, rect.width, rect.height);
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 2.6; ctx.strokeStyle = '#111';
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+    // Points are stored relative to the pad's centre, so the signature stays centred.
     for (const st of strokes) {
-      // Points are stored relative to the pad's centre, so the signature stays centred.
-      ctx.beginPath();
-      st.forEach((q, i) => { const x = q.x + padW / 2, y = q.y + padH / 2; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-      if (st.length === 1) ctx.lineTo(st[0].x + padW / 2 + 0.1, st[0].y + padH / 2);
-      ctx.stroke();
+      if (st.length === 1) line(st[0], { ...st[0], x: st[0].x + 0.1 });
+      for (let i = 1; i < st.length; i++) line(st[i - 1], st[i]);
     }
   };
   const repaintIfResized = () => {
@@ -764,10 +826,21 @@ function openSignature() {
   window.addEventListener('resize', onTurn);
   window.addEventListener('orientationchange', onTurn);
   d.addEventListener('close', () => { ro.disconnect(); window.removeEventListener('resize', onTurn); window.removeEventListener('orientationchange', onTurn); });
+  const status = $('[data-pen-status]', d);
+  const setStatus = () => {
+    if (!status) return;
+    if (sawPen) { status.classList.add('ok'); status.lastElementChild.innerHTML = '<strong>Pen connected.</strong> Press harder for a thicker line.'; }
+    else if (sawMouse) { status.classList.add('warn'); status.lastElementChild.innerHTML = '<strong>Drawing like a mouse.</strong> If the lines don’t get thicker when you press, open the XP-Pen app and turn on <strong>Windows Ink</strong>.'; }
+  };
+  // The pen can be seen before it touches: hovering over the pad is enough to say it's working.
+  c.addEventListener('pointerover', e => { if (e.pointerType === 'pen' && !sawPen) { sawPen = true; setStatus(); } });
   // A stroke can't start on a stale surface: check the size first.
   c.addEventListener('pointerdown', repaintIfResized, true);
-  const pt = e => { const b = c.getBoundingClientRect(); return { x: e.clientX - b.left - b.width / 2, y: e.clientY - b.top - b.height / 2 }; };
+  const pt = e => { const b = c.getBoundingClientRect(); return { x: e.clientX - b.left - b.width / 2, y: e.clientY - b.top - b.height / 2, w: penWidth(e) }; };
   c.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.pointerType === 'pen') sawPen = true; else if (e.pointerType === 'mouse') sawMouse = true;
+    setStatus();
     drawing = true; e.preventDefault();
     strokes.push([pt(e)]);
     try { c.setPointerCapture(e.pointerId); } catch { /* keep drawing even if capture isn't allowed */ }
@@ -775,12 +848,11 @@ function openSignature() {
   c.addEventListener('pointermove', e => {
     if (!drawing) return;
     const st = strokes[strokes.length - 1], evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    const b = c.getBoundingClientRect();
-    ctx.beginPath();
-    const prev = st[st.length - 1];
-    ctx.moveTo(prev.x + b.width / 2, prev.y + b.height / 2);
-    for (const ev of evs.length ? evs : [e]) { const q = pt(ev); st.push(q); ctx.lineTo(q.x + b.width / 2, q.y + b.height / 2); }
-    ctx.stroke();
+    for (const ev of evs.length ? evs : [e]) {
+      const q = pt(ev), prev = st[st.length - 1];
+      q.w = prev.w * 0.6 + q.w * 0.4; // smooth sudden pressure jumps
+      st.push(q); line(prev, q);
+    }
   });
   const end = () => { drawing = false; };
   c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
@@ -796,6 +868,291 @@ function openSignature() {
     d.close();
   };
 }
+
+/* ---------- Phone camera: take photos on a phone, they land in the return open on the computer ----------
+   The computer shows a QR code with a private link. The phone opens that link, takes photos and
+   sends them through a small Firebase database (no account or sign-in needed on either device).
+   The computer saves each photo into the return, then deletes it from Firebase straight away.
+   The link is a long random code that nobody can guess or list, and it ends when you disconnect. */
+const PAIR_DB = (() => { try { return localStorage.getItem('laptop-returns.pair-db'); } catch { return null; } })()
+  || 'https://returns-website-default-rtdb.europe-west1.firebasedatabase.app';
+const PAIR_KEY = 'laptop-returns.pair';
+const pairURL = (sid, sub = '') => `${PAIR_DB}/pair/${sid}${sub}.json`;
+const newPairId = () => {
+  const a = new Uint8Array(18);
+  crypto.getRandomValues(a);
+  return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_'); // 24 characters
+};
+const pairSend = (sid, sub, method, body) =>
+  fetch(pairURL(sid, sub), { method, body: body === undefined ? undefined : JSON.stringify(body), keepalive: method === 'DELETE' })
+    .then(res => { if (!res.ok) throw new Error('Firebase ' + res.status); return res; });
+const SERVER_TIME = { '.sv': 'timestamp' };
+
+/* Parse Firebase's live stream events into simple { path, value } updates. */
+function streamUpdates(e) {
+  let m; try { m = JSON.parse(e.data); } catch { return []; }
+  if (!m || typeof m.path !== 'string') return [];
+  const base = m.path.split('/').filter(Boolean);
+  if (e.type === 'put') return [{ path: base, value: m.data }];
+  return Object.entries(m.data || {}).map(([k, v]) => ({ path: [...base, ...k.split('/').filter(Boolean)], value: v }));
+}
+
+/* --- Computer side --- */
+const pair = { sid: null, es: null, phoneAt: 0, everSeen: false, lastTarget: '', queue: Promise.resolve(), got: new Set(), timer: 0 };
+const phoneOnline = () => !!pair.sid && Date.now() - pair.phoneAt < 50000;
+
+function resumePair() {
+  let sid = null;
+  try { sid = sessionStorage.getItem(PAIR_KEY); } catch { /* ignore */ }
+  if (sid) startPair(sid);
+}
+
+function startPair(sid) {
+  if (pair.sid) return;
+  pair.sid = sid || newPairId();
+  try { sessionStorage.setItem(PAIR_KEY, pair.sid); } catch { /* ignore */ }
+  pair.lastTarget = '';
+  const es = new EventSource(pairURL(pair.sid));
+  pair.es = es;
+  const onEvent = e => { for (const u of streamUpdates(e)) handlePairUpdate(u.path, u.value); };
+  es.addEventListener('put', onEvent);
+  es.addEventListener('patch', onEvent);
+  es.addEventListener('cancel', () => { stopPair(false); toast('The phone link was refused. Check the Firebase rules.'); });
+  pair.timer = setInterval(updatePairUI, 10000);
+  pairSendTarget();
+  updatePairUI();
+}
+
+function stopPair(clearRemote = true) {
+  if (!pair.sid) return;
+  if (clearRemote) pairSend(pair.sid, '', 'DELETE').catch(() => {});
+  pair.es?.close();
+  clearInterval(pair.timer);
+  Object.assign(pair, { sid: null, es: null, phoneAt: 0, everSeen: false, lastTarget: '' });
+  pair.got.clear();
+  try { sessionStorage.removeItem(PAIR_KEY); } catch { /* ignore */ }
+  updatePairUI();
+}
+
+function handlePairUpdate(path, value) {
+  const [top, key] = path;
+  if (!top) { // the whole link at once (first connect)
+    if (value?.phone) seenPhone();
+    for (const [k, ph] of Object.entries(value?.photos || {})) receivePhoto(k, ph);
+  } else if (top === 'phone' && value) seenPhone();
+  else if (top === 'photos') {
+    if (!key) for (const [k, ph] of Object.entries(value || {})) receivePhoto(k, ph);
+    else if (path.length === 2 && value) receivePhoto(key, value);
+  }
+}
+
+function seenPhone() {
+  const first = !phoneOnline();
+  pair.phoneAt = Date.now();
+  if (first) toast('Phone connected');
+  pair.everSeen = true;
+  updatePairUI();
+}
+
+/* Tell the phone which return is open here, so it can show the student's name. */
+function pairSendTarget() {
+  if (!pair.sid) return;
+  const r = current;
+  const meta = r ? { rid: r.id, name: r.studentName || 'New return', ids: [assetId(r), r.serial].filter(Boolean).join(' · '), n: r.photos.length } : { rid: null };
+  const key = JSON.stringify(meta);
+  if (key === pair.lastTarget) return;
+  pair.lastTarget = key;
+  pairSend(pair.sid, '/meta', 'PUT', { ...meta, t: SERVER_TIME }).catch(e => { console.warn(e); pair.lastTarget = ''; });
+}
+
+function receivePhoto(key, ph) {
+  if (!ph || pair.got.has(key)) return;
+  pair.got.add(key);
+  pair.phoneAt = Date.now();
+  const sid = pair.sid;
+  pair.queue = pair.queue.then(() => savePhonePhoto(sid, key, ph)).catch(e => { console.error(e); toast('A photo from the phone couldn’t be opened'); });
+}
+
+const imageSize = blob => new Promise((res, rej) => {
+  const u = URL.createObjectURL(blob), i = new Image();
+  i.onload = () => { URL.revokeObjectURL(u); res({ w: i.naturalWidth, h: i.naturalHeight }); };
+  i.onerror = () => { URL.revokeObjectURL(u); rej(new Error('Not an image')); };
+  i.src = u;
+});
+
+async function savePhonePhoto(sid, key, ph) {
+  try {
+    if (typeof ph.data !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(ph.data)) throw new Error('Not a photo');
+    const blob = await (await fetch(ph.data)).blob();
+    const { w, h } = await imageSize(blob);
+    const photo = { id: uid(), blob, w, h, caption: String(ph.caption || '').slice(0, 500) };
+    const r = current?.id === ph.rid ? current : await db.get(ph.rid);
+    if (!r) { toast('A photo arrived for a return that isn’t on this computer'); return; }
+    r.photos.push(photo);
+    if (r === current) { await saveNow(); refreshPhotos(); }
+    else { r.updatedAt = new Date().toISOString(); await db.put(r); if (isDesk()) renderHome(); }
+    toast(r === current ? 'Photo added from phone' : `Photo added to ${r.studentName || 'another return'}`);
+  } finally {
+    pairSend(sid, '/photos/' + key, 'DELETE').catch(() => {});
+  }
+}
+
+/* Swap in just the photos section, so typing elsewhere in the form isn't interrupted. */
+function refreshPhotos() {
+  const sec = $('#sec-photos');
+  if (!sec || !current) return;
+  sec.outerHTML = sectionPhotos(current);
+  for (const s of steps(current)) $(`[data-step="${s.key}"]`)?.classList.toggle('is-done', s.done);
+  updateTag();
+}
+
+function pairChip() {
+  if (!finePointer()) return '<span></span>';
+  const on = phoneOnline();
+  return `<button type="button" class="pair-chip${on ? ' live' : ''}" data-act="pair" aria-label="${on ? 'Phone connected. Show phone camera options' : 'Connect a phone to take photos'}">
+    ${ICON.phone}<span>${on ? 'Phone connected' : pair.sid ? 'Waiting for phone' : 'Connect phone'}</span>${on ? '<i class="live-dot" aria-hidden="true"></i>' : ''}</button>`;
+}
+
+let pairSheetUpdate = null;
+function updatePairUI() {
+  const chip = $('.pair-chip');
+  if (chip) chip.outerHTML = pairChip();
+  const tile = $('#sec-photos [data-act="pair"] span');
+  if (tile) tile.textContent = pair.sid ? 'Phone linked' : 'From phone';
+  pairSheetUpdate?.();
+}
+
+async function openPairSheet() {
+  startPair();
+  const link = location.origin + location.pathname + '#/pair/' + pair.sid;
+  const d = sheet(`<div class="sheet-body pair-sheet">
+    <div class="sheet-head"><span></span><h2>Take Photos with a Phone</h2><button class="link strong" data-done>Done</button></div>
+    <div class="pair-grid">
+      <div class="qr-box" data-qr role="img" aria-label="QR code that opens the phone camera page"><span class="spin dark" aria-hidden="true"></span></div>
+      <ol class="guide-steps">
+        <li><span class="step-n">1</span><span>Open the <strong>Camera</strong> app on the phone and point it at this code.</span></li>
+        <li><span class="step-n">2</span><span>Tap the link that pops up. A camera page opens on the phone.</span></li>
+        <li><span class="step-n">3</span><span>Take photos. Each one appears in the return that’s open on this computer.</span></li>
+      </ol>
+    </div>
+    <div class="pair-state" data-state role="status" aria-live="polite"></div>
+    <div class="group" style="margin-top:16px">
+      <button class="row center" data-copy>${ICON.copy.replace('<svg', '<svg class="inline-icon"')}Copy Link Instead</button>
+      <button class="row destructive" data-stop>Disconnect Phone</button>
+    </div>
+    <p class="group-footer">The phone stays linked while this page is open, even if you switch returns. Photos are deleted from the link as soon as they arrive here.</p>
+  </div>`, () => { pairSheetUpdate = null; }, 'sheet sheet-wide');
+  pairSheetUpdate = () => {
+    const st = $('[data-state]', d);
+    if (!pair.sid) { d.close(); return; }
+    const target = current ? `Photos will go to <strong>${esc(current.studentName || 'this new return')}</strong>.` : 'Open a return to receive photos.';
+    st.className = 'pair-state' + (phoneOnline() ? ' ok' : '');
+    st.innerHTML = phoneOnline() ? `${ICON.check}<span><strong>Phone connected.</strong> ${target}</span>` : `<span class="spin dark" aria-hidden="true"></span><span>Waiting for the phone… ${target}</span>`;
+  };
+  pairSheetUpdate();
+  $('[data-done]', d).onclick = () => d.close();
+  $('[data-copy]', d).onclick = () => copyText(link).then(ok => toast(ok ? 'Link copied. Send it to the phone.' : 'Couldn’t copy'));
+  $('[data-stop]', d).onclick = () => { stopPair(); d.close(); toast('Phone disconnected'); };
+  try {
+    await loadScript('lib/qrcode.js');
+    const q = qrcode(0, 'M');
+    q.addData(link);
+    q.make();
+    $('[data-qr]', d).innerHTML = q.createSvgTag({ cellSize: 6, margin: 3, scalable: true });
+  } catch (e) {
+    console.error(e);
+    $('[data-qr]', d).innerHTML = '<p class="fine">Couldn’t draw the code. Use Copy Link Instead.</p>';
+  }
+}
+
+/* --- Phone side: the page the QR code opens --- */
+const cam = { es: null, timer: 0, meta: undefined, sid: null };
+function stopPhoneCamera() {
+  cam.es?.close();
+  clearInterval(cam.timer);
+  document.removeEventListener('visibilitychange', camPing);
+  Object.assign(cam, { es: null, timer: 0, meta: undefined, sid: null });
+}
+function camPing() {
+  if (cam.sid && document.visibilityState === 'visible') pairSend(cam.sid, '/phone', 'PUT', { t: SERVER_TIME }).catch(() => {});
+}
+
+function renderPhoneCamera(sid) {
+  stopPhoneCamera();
+  revokeAll();
+  cam.sid = sid;
+  document.title = 'Phone Camera · Laptop Returns';
+  app.innerHTML = `
+    <header class="nav bordered"><div class="nav-inner">
+      <a class="back" href="#/">${ICON.back}<span>Returns</span></a>
+      <span class="nav-title">Phone Camera</span><span></span></div></header>
+    <main class="page cam-page">
+      <section class="tag-card" aria-live="polite">
+        <div class="cam-label">Sending photos to the computer</div>
+        <div class="tag-name" data-cam-name>Connecting…</div>
+        <div class="tag-ids" data-cam-ids></div>
+      </section>
+      <div class="cam-actions">
+        <label class="btn btn-prominent btn-block cam-btn" data-cam-btn>${ICON.camera}Take Photo<input type="file" accept="image/*" capture="environment" data-cam-input class="vh" disabled></label>
+        <label class="btn btn-gray btn-block cam-btn" data-cam-btn>${ICON.photo}Choose from Library<input type="file" accept="image/*" multiple data-cam-input class="vh" disabled></label>
+      </div>
+      <p class="group-footer" data-cam-note>Keep this page open. Photos go to whichever return is open on the computer.</p>
+      <section data-sent-wrap hidden><h2 class="group-header">Sent</h2><div class="group"><div class="photo-grid" data-sent></div></div></section>
+    </main>`;
+  const setMeta = meta => {
+    cam.meta = meta;
+    const ready = !!meta?.rid;
+    $$('[data-cam-input]').forEach(i => { i.disabled = !ready; });
+    $$('[data-cam-btn]').forEach(b => b.classList.toggle('is-disabled', !ready));
+    $('[data-cam-name]').textContent = meta === null ? 'Link ended' : ready ? meta.name : 'No return open';
+    $('[data-cam-ids]').textContent = meta === null ? 'Scan the code on the computer again.' : ready ? meta.ids || '' : 'Open a return on the computer to send photos to it.';
+  };
+  const es = new EventSource(pairURL(sid, '/meta'));
+  cam.es = es;
+  const onEvent = e => {
+    for (const u of streamUpdates(e)) {
+      if (!u.path.length) setMeta(u.value);
+      else if (cam.meta) setMeta({ ...cam.meta, [u.path[0]]: u.value });
+    }
+  };
+  es.addEventListener('put', onEvent);
+  es.addEventListener('patch', onEvent);
+  es.addEventListener('cancel', () => setMeta(null));
+  es.onerror = () => { if (cam.meta === undefined) $('[data-cam-ids]').textContent = 'Can’t reach the computer yet. Check the phone has internet.'; };
+  camPing();
+  cam.timer = setInterval(camPing, 20000);
+  document.addEventListener('visibilitychange', camPing);
+}
+
+async function sendFromPhone(files) {
+  const sid = cam.sid, rid = cam.meta?.rid;
+  if (!sid || !rid || !files.length) return;
+  $('[data-sent-wrap]').hidden = false;
+  for (const f of files) {
+    const el = document.createElement('div');
+    el.className = 'thumb sending';
+    el.innerHTML = '<span class="thumb-state"><span class="spin" aria-hidden="true"></span></span>';
+    $('[data-sent]').prepend(el);
+    try {
+      const { blob } = await compressImage(f, 1600, 0.8);
+      el.insertAdjacentHTML('afterbegin', `<img src="${objURL(blob)}" alt="">`);
+      await pairSend(sid, '/photos', 'POST', { data: await blobToDataURL(blob), rid, caption: '', t: SERVER_TIME });
+      el.className = 'thumb sent';
+      el.querySelector('.thumb-state').innerHTML = ICON.check;
+    } catch (e) {
+      console.error(e);
+      el.className = 'thumb failed';
+      el.querySelector('.thumb-state').innerHTML = ICON.alert;
+      toast('Couldn’t send that photo. Check the phone’s internet and try again.');
+    }
+  }
+}
+app.addEventListener('change', e => {
+  if (!e.target.matches('[data-cam-input]')) return;
+  const files = [...e.target.files];
+  e.target.value = '';
+  sendFromPhone(files);
+});
 
 /* ---------- Text reading (OCR). Downloads once, then works offline. ---------- */
 const scripts = {};
@@ -1879,4 +2236,5 @@ function showReady(r, pdf) {
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('Offline support unavailable', e));
 }
+resumePair();
 route();
