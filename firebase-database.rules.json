@@ -17,6 +17,11 @@
             ".validate": "newData.hasChildren(['data', 'rid']) && newData.child('data').isString() && newData.child('data').val().beginsWith('data:image/') && newData.child('data').val().length < 4000000"
           }
         },
+        "fields": {
+          "$field": {
+            ".validate": "($field == 'serial' || $field == 'asset') && newData.hasChildren(['v', 'rid']) && newData.child('v').isString() && newData.child('v').val().length <= 40"
+          }
+        },
         "$other": {
           ".validate": false
         }

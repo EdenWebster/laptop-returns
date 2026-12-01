@@ -539,6 +539,7 @@ async function deleteFromList(id) {
 app.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'search') { homeQuery = t.value; renderLists(); return; }
+  if (t.dataset.remote) { remoteFieldInput(t); return; }
   const f = t.dataset.f;
   if (!current || !f) return;
   let v = t.value;
@@ -949,7 +950,12 @@ function handlePairUpdate(path, value) {
   if (!top) { // the whole link at once (first connect)
     if (value?.phone) seenPhone();
     for (const [k, ph] of Object.entries(value?.photos || {})) receivePhoto(k, ph);
+    for (const [k, fv] of Object.entries(value?.fields || {})) receiveField(k, fv);
   } else if (top === 'phone' && value) seenPhone();
+  else if (top === 'fields') {
+    if (!key) for (const [k, fv] of Object.entries(value || {})) receiveField(k, fv);
+    else if (path.length === 2 && value) receiveField(key, value);
+  }
   else if (top === 'photos') {
     if (!key) for (const [k, ph] of Object.entries(value || {})) receivePhoto(k, ph);
     else if (path.length === 2 && value) receivePhoto(key, value);
@@ -968,7 +974,7 @@ function seenPhone() {
 function pairSendTarget() {
   if (!pair.sid) return;
   const r = current;
-  const meta = r ? { rid: r.id, name: r.studentName || 'New return', ids: [assetId(r), r.serial].filter(Boolean).join(' · '), n: r.photos.length } : { rid: null };
+  const meta = r ? { rid: r.id, name: r.studentName || 'New return', ids: [assetId(r), r.serial].filter(Boolean).join(' · '), serial: r.serial || '', asset: r.asset || '', n: r.photos.length } : { rid: null };
   const key = JSON.stringify(meta);
   if (key === pair.lastTarget) return;
   pair.lastTarget = key;
@@ -981,6 +987,29 @@ function receivePhoto(key, ph) {
   pair.phoneAt = Date.now();
   const sid = pair.sid;
   pair.queue = pair.queue.then(() => savePhonePhoto(sid, key, ph)).catch(e => { console.error(e); toast('A photo from the phone couldn’t be opened'); });
+}
+
+/* A serial or asset number scanned or typed on the phone. */
+function receiveField(field, fv) {
+  if (!fv || (field !== 'serial' && field !== 'asset')) return;
+  pair.phoneAt = Date.now();
+  const sid = pair.sid;
+  pair.queue = pair.queue.then(async () => {
+    try {
+      const v = field === 'asset' ? String(fv.v ?? '').replace(/\D/g, '').slice(0, 12) : String(fv.v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 30);
+      const r = current?.id === fv.rid ? current : await db.get(fv.rid);
+      if (!r || r[field] === v) return;
+      r[field] = v;
+      if (r === current) {
+        const input = $(field === 'asset' ? '#f-asset' : '#f-serial');
+        if (input) input.value = v;
+        await saveNow(); updateTag();
+      } else { r.updatedAt = new Date().toISOString(); await db.put(r); if (isDesk()) renderHome(); }
+      if (v) toast(`${field === 'asset' ? 'Asset number' : 'Serial number'} from phone: ${field === 'asset' ? 'A000' + v : v}`);
+    } finally {
+      pairSend(sid, '/fields/' + field, 'DELETE').catch(() => {});
+    }
+  }).catch(console.error);
 }
 
 const imageSize = blob => new Promise((res, rej) => {
@@ -1042,7 +1071,7 @@ async function openPairSheet() {
       <ol class="guide-steps">
         <li><span class="step-n">1</span><span>Open the <strong>Camera</strong> app on the phone and point it at this code.</span></li>
         <li><span class="step-n">2</span><span>Tap the link that pops up. A camera page opens on the phone.</span></li>
-        <li><span class="step-n">3</span><span>Take photos. Each one appears in the return that’s open on this computer.</span></li>
+        <li><span class="step-n">3</span><span>Take photos or scan the serial number. They appear in the return that’s open on this computer.</span></li>
       </ol>
     </div>
     <div class="pair-state" data-state role="status" aria-live="polite"></div>
@@ -1076,12 +1105,13 @@ async function openPairSheet() {
 }
 
 /* --- Phone side: the page the QR code opens --- */
-const cam = { es: null, timer: 0, meta: undefined, sid: null };
+const cam = { es: null, timer: 0, meta: undefined, sid: null, vals: {}, pending: {} };
 function stopPhoneCamera() {
   cam.es?.close();
   clearInterval(cam.timer);
   document.removeEventListener('visibilitychange', camPing);
-  Object.assign(cam, { es: null, timer: 0, meta: undefined, sid: null });
+  Object.values(cam.pending).forEach(clearTimeout);
+  Object.assign(cam, { es: null, timer: 0, meta: undefined, sid: null, vals: {}, pending: {} });
 }
 function camPing() {
   if (cam.sid && document.visibilityState === 'visible') pairSend(cam.sid, '/phone', 'PUT', { t: SERVER_TIME }).catch(() => {});
@@ -1098,7 +1128,7 @@ function renderPhoneCamera(sid) {
       <span class="nav-title">Phone Camera</span><span></span></div></header>
     <main class="page cam-page">
       <section class="tag-card" aria-live="polite">
-        <div class="cam-label">Sending photos to the computer</div>
+        <div class="cam-label">Sending to the computer</div>
         <div class="tag-name" data-cam-name>Connecting…</div>
         <div class="tag-ids" data-cam-ids></div>
       </section>
@@ -1106,13 +1136,28 @@ function renderPhoneCamera(sid) {
         <label class="btn btn-prominent btn-block cam-btn" data-cam-btn>${ICON.camera}Take Photo<input type="file" accept="image/*" capture="environment" data-cam-input class="vh" disabled></label>
         <label class="btn btn-gray btn-block cam-btn" data-cam-btn>${ICON.photo}Choose from Library<input type="file" accept="image/*" multiple data-cam-input class="vh" disabled></label>
       </div>
-      <p class="group-footer" data-cam-note>Keep this page open. Photos go to whichever return is open on the computer.</p>
+      <h2 class="group-header">Scan numbers</h2>
+      <div class="group" data-cam-fields>
+        <div class="row field"><label class="row-label" for="f-serial">Serial no.</label>
+          <input id="f-serial" data-remote="serial" placeholder="C02XXXXXXXXX" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" class="mono" enterkeyhint="done" disabled>
+          <button type="button" class="scan-btn" data-act="scan" data-mode="serial" aria-label="Scan serial number with the camera" disabled>${ICON.scan}</button></div>
+        <div class="row field"><label class="row-label" for="f-asset">Asset no.</label><span class="prefix" aria-hidden="true">A000</span>
+          <input id="f-asset" data-remote="asset" inputmode="numeric" pattern="[0-9]*" placeholder="1234" autocomplete="off" class="mono" enterkeyhint="done" disabled>
+          <button type="button" class="scan-btn" data-act="scan" data-mode="asset" aria-label="Scan asset label with the camera" disabled>${ICON.scan}</button></div>
+      </div>
+      <p class="group-footer" data-cam-sent>Tap ${ICON.scan.replace('<svg', '<svg class="inline-icon"')} to scan. Numbers go straight into the return on the computer.</p>
+      <p class="group-footer" data-cam-note>Keep this page open. Photos and numbers go to whichever return is open on the computer.</p>
       <section data-sent-wrap hidden><h2 class="group-header">Sent</h2><div class="group"><div class="photo-grid" data-sent></div></div></section>
     </main>`;
   const setMeta = meta => {
     cam.meta = meta;
     const ready = !!meta?.rid;
-    $$('[data-cam-input]').forEach(i => { i.disabled = !ready; });
+    $$('[data-cam-input], [data-cam-fields] input, [data-cam-fields] button').forEach(i => { i.disabled = !ready; });
+    // Show the return's current numbers, unless they're being typed on the phone right now.
+    for (const f of ['serial', 'asset']) {
+      const input = $(`[data-remote="${f}"]`);
+      if (input && document.activeElement !== input && !cam.pending[f]) { input.value = ready ? meta[f] || '' : ''; cam.vals[f] = input.value; }
+    }
     $$('[data-cam-btn]').forEach(b => b.classList.toggle('is-disabled', !ready));
     $('[data-cam-name]').textContent = meta === null ? 'Link ended' : ready ? meta.name : 'No return open';
     $('[data-cam-ids]').textContent = meta === null ? 'Scan the code on the computer again.' : ready ? meta.ids || '' : 'Open a return on the computer to send photos to it.';
@@ -1132,6 +1177,38 @@ function renderPhoneCamera(sid) {
   camPing();
   cam.timer = setInterval(camPing, 20000);
   document.addEventListener('visibilitychange', camPing);
+}
+
+/* Numbers typed or scanned on the phone: cleaned up the same way as on the form, then sent. */
+function remoteFieldInput(t) {
+  const f = t.dataset.remote, prev = cam.vals[f] ?? '';
+  const bulk = t.value.length - prev.length > 1;
+  const v = f === 'asset'
+    ? (bulk ? cleanAsset(t.value) : t.value.replace(/^A0*/i, '').replace(/\D/g, ''))
+    : (bulk ? cleanSerial(t.value) : t.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+  if (bulk && !v) toast(`No ${f === 'asset' ? 'A000' : 'serial'} number found in that. Try again or type it.`);
+  if (v !== t.value) t.value = v;
+  remoteFieldSet(f, v, false);
+}
+function remoteFieldSet(f, v, now) {
+  const input = $(`[data-remote="${f}"]`);
+  if (input) input.value = v;
+  cam.vals[f] = v;
+  clearTimeout(cam.pending[f]);
+  const send = async () => {
+    cam.pending[f] = 0;
+    const sid = cam.sid, rid = cam.meta?.rid, note = $('[data-cam-sent]');
+    if (!sid || !rid) return;
+    try {
+      await pairSend(sid, '/fields/' + f, 'PUT', { v, rid, t: SERVER_TIME });
+      if (note) note.innerHTML = `${ICON.check.replace('<svg', '<svg class="inline-icon sent-tick"')} ${f === 'asset' ? 'Asset number' : 'Serial number'} sent to the computer.`;
+      if (now) toast(`${f === 'asset' ? 'Asset number' : 'Serial number'} sent to the computer`);
+    } catch (e) {
+      console.error(e);
+      toast('Couldn’t send. Check the phone’s internet and try again.');
+    }
+  };
+  if (now) send(); else cam.pending[f] = setTimeout(send, 1200);
 }
 
 async function sendFromPhone(files) {
@@ -1447,6 +1524,7 @@ const candidatesFor = (mode, text) => (mode === 'asset' ? assetCandidates(text) 
 const displayFor = (mode, v) => (mode === 'asset' ? 'A000' + v : v);
 
 function applyScan(r, mode, v) {
+  if (!r && cam.sid) { remoteFieldSet(mode === 'asset' ? 'asset' : 'serial', v, true); return; } // phone linked to a computer
   const field = mode === 'asset' ? 'asset' : 'serial';
   r[field] = v;
   if (current === r) {
