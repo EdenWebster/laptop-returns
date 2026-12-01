@@ -1,0 +1,26 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "pair": {
+      "$link": {
+        ".read": "$link.length >= 24",
+        ".write": "$link.length >= 24",
+        "meta": {
+          ".validate": "newData.hasChild('t')"
+        },
+        "phone": {
+          ".validate": "newData.hasChild('t')"
+        },
+        "photos": {
+          "$photo": {
+            ".validate": "newData.hasChildren(['data', 'rid']) && newData.child('data').isString() && newData.child('data').val().beginsWith('data:image/') && newData.child('data').val().length < 4000000"
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
