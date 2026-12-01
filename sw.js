@@ -1,5 +1,5 @@
 // Offline support: keeps the app, the PDF maker and the text reader on the phone after first use.
-const VERSION = 'laptop-returns-v19';
+const VERSION = 'laptop-returns-v20';
 // Libraries are pinned to exact versions, so they live in their own cache that app updates
 // don't clear. That way the text reader models (about 105 MB) are only ever downloaded once.
 const LIB_CACHE = 'laptop-returns-libs-v1';

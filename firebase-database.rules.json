@@ -6,20 +6,18 @@
       "$link": {
         ".read": "$link.length == 24",
         ".write": "$link.length == 24",
-        "meta": {
-          ".validate": "newData.hasChildren(['e', 't']) && newData.child('e').isString() && newData.child('e').val().length < 20000"
-        },
-        "phone": {
-          ".validate": "newData.hasChild('t')"
-        },
-        "msgs": {
-          "$msg": {
-            ".validate": "newData.hasChildren(['e', 't']) && newData.child('e').isString() && newData.child('e').val().length < 6000000"
+        "pc": {
+          ".validate": "newData.hasChild('t') && newData.child('t').isNumber() && !newData.hasChildren(['e'])",
+          "$x": {
+            ".validate": "$x == 't'"
           }
         },
         "rtc": {
           "$step": {
-            ".validate": "($step == 'offer' || $step == 'answer') && newData.hasChildren(['e', 't']) && newData.child('e').isString() && newData.child('e').val().length < 60000"
+            ".validate": "($step == 'offer' || $step == 'answer') && newData.hasChildren(['e', 't']) && newData.child('e').isString() && newData.child('e').val().length < 8000",
+            "$x": {
+              ".validate": "$x == 'e' || $x == 't'"
+            }
           }
         },
         "$other": {
