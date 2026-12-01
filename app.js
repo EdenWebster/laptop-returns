@@ -212,8 +212,8 @@ async function reloadIfUpdated() {
 async function route() {
   if (await reloadIfUpdated()) return;
   await saveNow();
-  const link = location.hash.match(/^#\/pair\/([A-Za-z0-9_-]{24,})$/);
-  if (link) { current = null; shellMode = null; app.className = ''; renderPhoneCamera(link[1]); return; }
+  const link = location.hash.match(/^#\/pair\/([A-Za-z0-9_-]{24})(?:\.([A-Za-z0-9_-]{43}))?$/);
+  if (link) { current = null; shellMode = null; app.className = ''; renderPhoneCamera(link[1], link[2]); return; }
   stopPhoneCamera();
   const desk = shell();
   const m = location.hash.match(/^#\/r\/(.+)$/);
@@ -695,7 +695,7 @@ async function openSettings() {
       ${sent.length ? `<button type="button" class="row set-row destructive-row" data-clear-sent>${tile(ICON.trash, '#FF3B30')}<span class="grow">Delete exported returns</span><span class="value">${sent.length}</span></button>` : ''}
     </div>
 
-    <div class="privacy-note">${ICON.lock}<p>Everything is saved only on this device. Nothing is uploaded until you export a report and send it yourself. Photos sent from a paired phone pass through a private link and are deleted as soon as they arrive.</p></div>
+    <div class="privacy-note">${ICON.lock}<p>Everything is saved only on this device. Nothing is uploaded until you export a report and send it yourself. A linked phone sends photos and numbers straight to this computer, never through any server.</p></div>
   </div>`, () => {
     settings = {
       technician: $('#s-tech', d).value.trim(), org: $('#s-org', d).value.trim(),
@@ -790,6 +790,7 @@ function openPhoto(id) {
 const SIG_W = 2.6;
 const penWidth = e => (e.pointerType === 'pen' && e.pressure > 0 ? 0.9 + Math.min(1, e.pressure) * 3.6 : SIG_W);
 function openSignature(penMode = false) {
+  if (penMode) { openPenSignature(); return; }
   const r = current;
   const d = sheet(`<div class="sheet-body sig-sheet${penMode ? ' pen-mode' : ''}">
     <div class="sheet-head"><button class="link" data-cancel>Cancel</button><h2>${penMode ? 'Sign with Pen Tablet' : 'Student Signature'}</h2><button class="link strong" data-save>Done</button></div>
@@ -881,23 +882,50 @@ function openSignature(penMode = false) {
 }
 
 /* ---------- Phone camera: take photos on a phone, they land in the return open on the computer ----------
-   The computer shows a QR code with a private link. The phone opens that link, takes photos and
-   sends them through a small Firebase database (no account or sign-in needed on either device).
-   The computer saves each photo into the return, then deletes it from Firebase straight away.
-   The link is a long random code that nobody can guess or list, and it ends when you disconnect. */
+   The computer shows a QR code. It holds a private link and a secret key that only the phone and the
+   computer ever see (the key sits after the # in the link, which browsers never send to any server).
+   Firebase is only used for the "hello": the two devices leave each other a short note there, locked
+   with the key, so they can find each other on the network. The note is deleted once they connect.
+   Everything else (photos, serial and asset numbers, the student's name) only ever travels over the
+   direct, encrypted phone-to-computer connection (WebRTC). It never goes through Firebase.
+   When the computer page closes or you press Disconnect, the hello is deleted too. */
 const PAIR_DB = (() => { try { return localStorage.getItem('laptop-returns.pair-db'); } catch { return null; } })()
   || 'https://returns-website-default-rtdb.europe-west1.firebasedatabase.app';
 const PAIR_KEY = 'laptop-returns.pair';
+const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }]; // only helps the devices find each other's network address
 const pairURL = (sid, sub = '') => `${PAIR_DB}/pair/${sid}${sub}.json`;
-const newPairId = () => {
-  const a = new Uint8Array(18);
-  crypto.getRandomValues(a);
-  return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_'); // 24 characters
-};
 const pairSend = (sid, sub, method, body) =>
   fetch(pairURL(sid, sub), { method, body: body === undefined ? undefined : JSON.stringify(body), keepalive: method === 'DELETE' })
     .then(res => { if (!res.ok) throw new Error('Firebase ' + res.status); return res; });
 const SERVER_TIME = { '.sv': 'timestamp' };
+
+/* Base64 that's safe in links, done in pieces so big photos don't overflow. */
+function toB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function fromB64(s) {
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+const randomB64 = n => toB64(crypto.getRandomValues(new Uint8Array(n)));
+const newPairId = () => randomB64(18); // 24 characters
+
+/* Lock and unlock with the shared secret key (AES-GCM, built into every modern browser). */
+const importPairKey = k => crypto.subtle.importKey('raw', fromB64(k), 'AES-GCM', false, ['encrypt', 'decrypt']);
+async function seal(key, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
+  return toB64(iv) + '.' + toB64(new Uint8Array(ct));
+}
+async function unseal(key, s) {
+  const [iv, ct] = String(s || '').split('.');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) }, key, fromB64(ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
 
 /* Parse Firebase's live stream events into simple { path, value } updates. */
 function streamUpdates(e) {
@@ -907,109 +935,170 @@ function streamUpdates(e) {
   if (e.type === 'put') return [{ path: base, value: m.data }];
   return Object.entries(m.data || {}).map(([k, v]) => ({ path: [...base, ...k.split('/').filter(Boolean)], value: v }));
 }
-
-/* --- Computer side --- */
-const pair = { sid: null, es: null, phoneAt: 0, everSeen: false, lastTarget: '', queue: Promise.resolve(), got: new Set(), timer: 0 };
-const phoneOnline = () => !!pair.sid && Date.now() - pair.phoneAt < 50000;
-
-function resumePair() {
-  let sid = null;
-  try { sid = sessionStorage.getItem(PAIR_KEY); } catch { /* ignore */ }
-  if (sid) startPair(sid);
+function listen(url, onUpdate, onCancel) {
+  const es = new EventSource(url);
+  const h = e => { for (const u of streamUpdates(e)) onUpdate(u.path, u.value); };
+  es.addEventListener('put', h);
+  es.addEventListener('patch', h);
+  if (onCancel) es.addEventListener('cancel', onCancel);
+  return es;
 }
 
-function startPair(sid) {
+/* Wait until the connection knows all the ways it can be reached (or give up waiting after 3 s). */
+const iceDone = pc => new Promise(res => {
+  if (pc.iceGatheringState === 'complete') return res();
+  const t = setTimeout(res, 3000);
+  pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
+});
+
+/* Direct-connection messages: big ones (photos) are sent in pieces and put back together. */
+const CHUNK = 16000;
+async function channelSend(dc, obj) {
+  const s = JSON.stringify(obj), id = randomB64(6), n = Math.ceil(s.length / CHUNK) || 1;
+  for (let i = 0; i < n; i++) {
+    if (dc.readyState !== 'open') throw new Error('Direct connection closed');
+    if (dc.bufferedAmount > 1 << 20) await new Promise(r => { dc.bufferedAmountLowThreshold = 1 << 18; dc.addEventListener('bufferedamountlow', r, { once: true }); });
+    dc.send(JSON.stringify({ k: id, i, n, p: s.slice(i * CHUNK, (i + 1) * CHUNK) }));
+  }
+}
+function channelReceiver(onMessage) {
+  const parts = new Map();
+  return e => {
+    let c; try { c = JSON.parse(e.data); } catch { return; }
+    if (!c || typeof c.k !== 'string' || !(c.n >= 1)) return;
+    const got = parts.get(c.k) || [];
+    got[c.i] = c.p;
+    if (got.filter(x => x !== undefined).length < c.n) { parts.set(c.k, got); return; }
+    parts.delete(c.k);
+    try { onMessage(JSON.parse(got.join(''))); } catch (err) { console.error(err); }
+  };
+}
+
+/* --- Computer side --- */
+const pair = { slow: false, slowTimer: 0, sid: null, keyStr: '', key: null, es: null, phoneAt: 0, lastTarget: '', queue: Promise.resolve(), done: new Set(), timer: 0, rtc: null, dc: null, offerId: '' };
+const phoneOnline = () => !!pair.sid && pair.dc?.readyState === 'open';
+const isDirect = () => pair.dc?.readyState === 'open';
+
+function resumePair() {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(PAIR_KEY) || 'null'); } catch { /* ignore */ }
+  if (saved?.sid && saved?.key) startPair(saved);
+}
+
+async function startPair(saved) {
   if (pair.sid) return;
-  pair.sid = sid || newPairId();
-  try { sessionStorage.setItem(PAIR_KEY, pair.sid); } catch { /* ignore */ }
+  pair.sid = saved?.sid || newPairId();
+  pair.keyStr = saved?.key || randomB64(32);
+  try { sessionStorage.setItem(PAIR_KEY, JSON.stringify({ sid: pair.sid, key: pair.keyStr })); } catch { /* ignore */ }
+  pair.key = await importPairKey(pair.keyStr);
   pair.lastTarget = '';
-  const es = new EventSource(pairURL(pair.sid));
-  pair.es = es;
-  const onEvent = e => { for (const u of streamUpdates(e)) handlePairUpdate(u.path, u.value); };
-  es.addEventListener('put', onEvent);
-  es.addEventListener('patch', onEvent);
-  es.addEventListener('cancel', () => { stopPair(false); toast('The phone link was refused. Check the Firebase rules.'); });
+  const sid = pair.sid;
+  pair.es = listen(pairURL(sid), (path, value) => { if (pair.sid === sid) handlePairUpdate(path, value); },
+    () => { stopPair(false); toast('The phone link was refused. Check the Firebase rules.'); });
   pair.timer = setInterval(updatePairUI, 10000);
-  pairSendTarget();
+  pairSend(sid, '/pc', 'PUT', { t: SERVER_TIME }).catch(e => console.warn(e)); // "the computer is here", nothing else
   updatePairUI();
+}
+
+function closeDirect() {
+  try { pair.dc?.close(); } catch { /* ignore */ }
+  try { pair.rtc?.close(); } catch { /* ignore */ }
+  pair.dc = null; pair.rtc = null;
 }
 
 function stopPair(clearRemote = true) {
   if (!pair.sid) return;
   if (clearRemote) pairSend(pair.sid, '', 'DELETE').catch(() => {});
   pair.es?.close();
+  closeDirect();
   clearInterval(pair.timer);
-  Object.assign(pair, { sid: null, es: null, phoneAt: 0, everSeen: false, lastTarget: '' });
-  pair.got.clear();
+  Object.assign(pair, { sid: null, keyStr: '', key: null, es: null, phoneAt: 0, lastTarget: '', offerId: '' });
+  pair.done.clear();
   try { sessionStorage.removeItem(PAIR_KEY); } catch { /* ignore */ }
   updatePairUI();
 }
+// Closing or reloading the page wipes everything for the link from Firebase. A reload sets it up again.
+window.addEventListener('pagehide', () => { if (pair.sid) pairSend(pair.sid, '', 'DELETE').catch(() => {}); });
 
 function handlePairUpdate(path, value) {
   const [top, key] = path;
   if (!top) { // the whole link at once (first connect)
-    if (value?.phone) seenPhone();
-    for (const [k, ph] of Object.entries(value?.photos || {})) receivePhoto(k, ph);
-    for (const [k, fv] of Object.entries(value?.fields || {})) receiveField(k, fv);
-  } else if (top === 'phone' && value) seenPhone();
-  else if (top === 'fields') {
-    if (!key) for (const [k, fv] of Object.entries(value || {})) receiveField(k, fv);
-    else if (path.length === 2 && value) receiveField(key, value);
-  }
-  else if (top === 'photos') {
-    if (!key) for (const [k, ph] of Object.entries(value || {})) receivePhoto(k, ph);
-    else if (path.length === 2 && value) receivePhoto(key, value);
+    if (value?.rtc?.offer) acceptOffer(value.rtc.offer);
+  } else if (top === 'rtc') {
+    if (!key && value?.offer) acceptOffer(value.offer);
+    else if (key === 'offer' && path.length === 2 && value) acceptOffer(value);
   }
 }
 
-function seenPhone() {
-  const first = !phoneOnline();
+/* The phone asks for a direct connection; answer it. */
+async function acceptOffer(sealed) {
+  if (!window.RTCPeerConnection || !sealed?.e) return;
+  const sid = pair.sid;
+  let offer;
+  try { offer = await unseal(pair.key, sealed.e); } catch { return; }
+  if (!offer?.id || offer.id === pair.offerId || pair.sid !== sid) return;
+  pair.offerId = offer.id;
+  closeDirect();
+  pair.slow = false;
+  clearTimeout(pair.slowTimer);
+  pair.slowTimer = setTimeout(() => { if (pair.sid === sid && !phoneOnline()) { pair.slow = true; updatePairUI(); } }, 15000);
+  const rtc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  pair.rtc = rtc;
+  rtc.ondatachannel = e => {
+    const dc = e.channel;
+    pair.dc = dc;
+    dc.onopen = () => { toast('Phone connected'); pair.lastTarget = ''; pairSendTarget(); pairSend(sid, '/rtc', 'DELETE').catch(() => {}); updatePairUI(); };
+    dc.onclose = () => { if (pair.dc === dc) { pair.dc = null; toast('Phone disconnected'); } updatePairUI(); };
+    dc.onmessage = channelReceiver(m => handlePhoneMessage(m, dc));
+  };
+  try {
+    await rtc.setRemoteDescription(offer.sdp);
+    await rtc.setLocalDescription(await rtc.createAnswer());
+    await iceDone(rtc);
+    if (pair.rtc !== rtc) return;
+    await pairSend(sid, '/rtc/answer', 'PUT', { e: await seal(pair.key, { id: offer.id, sdp: rtc.localDescription.toJSON() }), t: SERVER_TIME });
+  } catch (e) { console.warn('Direct connection not possible', e); }
+}
+
+/* Photos and numbers from the phone. Each one is handled once and the phone gets a receipt. */
+function handlePhoneMessage(m, dc) {
+  if (!m || typeof m !== 'object') return;
   pair.phoneAt = Date.now();
-  if (first) toast('Phone connected');
-  pair.everSeen = true;
-  updatePairUI();
+  if (m.type === 'hello' || m.type === 'ping') { updatePairUI(); return; }
+  if (!m.id || pair.done.has(m.id)) { if (dc && m.id) channelSend(dc, { type: 'ack', id: m.id }).catch(() => {}); return; }
+  pair.done.add(m.id);
+  const job = m.type === 'photo' ? () => savePhonePhoto(m) : m.type === 'field' ? () => savePhoneField(m) : null;
+  if (!job) return;
+  pair.queue = pair.queue.then(job)
+    .then(() => { if (dc && dc.readyState === 'open') return channelSend(dc, { type: 'ack', id: m.id }); })
+    .catch(e => { console.error(e); toast('Something from the phone couldn’t be opened'); });
 }
 
-/* Tell the phone which return is open here, so it can show the student's name. */
+/* Tell the phone which return is open here, so it can show the student's name. Direct link only. */
 function pairSendTarget() {
-  if (!pair.sid) return;
+  if (!phoneOnline()) return;
   const r = current;
   const meta = r ? { rid: r.id, name: r.studentName || 'New return', ids: [assetId(r), r.serial].filter(Boolean).join(' · '), serial: r.serial || '', asset: r.asset || '', n: r.photos.length } : { rid: null };
   const key = JSON.stringify(meta);
   if (key === pair.lastTarget) return;
   pair.lastTarget = key;
-  pairSend(pair.sid, '/meta', 'PUT', { ...meta, t: SERVER_TIME }).catch(e => { console.warn(e); pair.lastTarget = ''; });
-}
-
-function receivePhoto(key, ph) {
-  if (!ph || pair.got.has(key)) return;
-  pair.got.add(key);
-  pair.phoneAt = Date.now();
-  const sid = pair.sid;
-  pair.queue = pair.queue.then(() => savePhonePhoto(sid, key, ph)).catch(e => { console.error(e); toast('A photo from the phone couldn’t be opened'); });
+  channelSend(pair.dc, { type: 'meta', meta }).catch(() => { pair.lastTarget = ''; });
 }
 
 /* A serial or asset number scanned or typed on the phone. */
-function receiveField(field, fv) {
-  if (!fv || (field !== 'serial' && field !== 'asset')) return;
-  pair.phoneAt = Date.now();
-  const sid = pair.sid;
-  pair.queue = pair.queue.then(async () => {
-    try {
-      const v = field === 'asset' ? String(fv.v ?? '').replace(/\D/g, '').slice(0, 12) : String(fv.v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 30);
-      const r = current?.id === fv.rid ? current : await db.get(fv.rid);
-      if (!r || r[field] === v) return;
-      r[field] = v;
-      if (r === current) {
-        const input = $(field === 'asset' ? '#f-asset' : '#f-serial');
-        if (input) input.value = v;
-        await saveNow(); updateTag();
-      } else { r.updatedAt = new Date().toISOString(); await db.put(r); if (isDesk()) renderHome(); }
-      if (v) toast(`${field === 'asset' ? 'Asset number' : 'Serial number'} from phone: ${field === 'asset' ? 'A000' + v : v}`);
-    } finally {
-      pairSend(sid, '/fields/' + field, 'DELETE').catch(() => {});
-    }
-  }).catch(console.error);
+async function savePhoneField(m) {
+  const field = m.f;
+  if (field !== 'serial' && field !== 'asset') return;
+  const v = field === 'asset' ? String(m.v ?? '').replace(/\D/g, '').slice(0, 12) : String(m.v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 30);
+  const r = current?.id === m.rid ? current : await db.get(m.rid);
+  if (!r || r[field] === v) return;
+  r[field] = v;
+  if (r === current) {
+    const input = $(field === 'asset' ? '#f-asset' : '#f-serial');
+    if (input) input.value = v;
+    await saveNow(); updateTag();
+  } else { r.updatedAt = new Date().toISOString(); await db.put(r); if (isDesk()) renderHome(); }
+  if (v) toast(`${field === 'asset' ? 'Asset number' : 'Serial number'} from phone: ${field === 'asset' ? 'A000' + v : v}`);
 }
 
 const imageSize = blob => new Promise((res, rej) => {
@@ -1019,21 +1108,17 @@ const imageSize = blob => new Promise((res, rej) => {
   i.src = u;
 });
 
-async function savePhonePhoto(sid, key, ph) {
-  try {
-    if (typeof ph.data !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(ph.data)) throw new Error('Not a photo');
-    const blob = await (await fetch(ph.data)).blob();
-    const { w, h } = await imageSize(blob);
-    const photo = { id: uid(), blob, w, h, caption: String(ph.caption || '').slice(0, 500) };
-    const r = current?.id === ph.rid ? current : await db.get(ph.rid);
-    if (!r) { toast('A photo arrived for a return that isn’t on this computer'); return; }
-    r.photos.push(photo);
-    if (r === current) { await saveNow(); refreshPhotos(); }
-    else { r.updatedAt = new Date().toISOString(); await db.put(r); if (isDesk()) renderHome(); }
-    toast(r === current ? 'Photo added from phone' : `Photo added to ${r.studentName || 'another return'}`);
-  } finally {
-    pairSend(sid, '/photos/' + key, 'DELETE').catch(() => {});
-  }
+async function savePhonePhoto(m) {
+  if (typeof m.data !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(m.data)) throw new Error('Not a photo');
+  const blob = await (await fetch(m.data)).blob();
+  const { w, h } = await imageSize(blob);
+  const photo = { id: uid(), blob, w, h, caption: String(m.caption || '').slice(0, 500) };
+  const r = current?.id === m.rid ? current : await db.get(m.rid);
+  if (!r) { toast('A photo arrived for a return that isn’t on this computer'); return; }
+  r.photos.push(photo);
+  if (r === current) { await saveNow(); refreshPhotos(); }
+  else { r.updatedAt = new Date().toISOString(); await db.put(r); if (isDesk()) renderHome(); }
+  toast(r === current ? 'Photo added from phone' : `Photo added to ${r.studentName || 'another return'}`);
 }
 
 /* Swap in just the photos section, so typing elsewhere in the form isn't interrupted. */
@@ -1062,8 +1147,8 @@ function updatePairUI() {
 }
 
 async function openPairSheet() {
-  startPair();
-  const link = location.origin + location.pathname + '#/pair/' + pair.sid;
+  await startPair();
+  const link = location.origin + location.pathname + '#/pair/' + pair.sid + '.' + pair.keyStr;
   const d = sheet(`<div class="sheet-body pair-sheet">
     <div class="sheet-head"><span></span><h2>Take Photos with a Phone</h2><button class="link strong" data-done>Done</button></div>
     <div class="pair-grid">
@@ -1079,14 +1164,18 @@ async function openPairSheet() {
       <button class="row center" data-copy>${ICON.copy.replace('<svg', '<svg class="inline-icon"')}Copy Link Instead</button>
       <button class="row destructive" data-stop>Disconnect Phone</button>
     </div>
-    <p class="group-footer">The phone stays linked while this page is open, even if you switch returns. Photos are deleted from the link as soon as they arrive here.</p>
+    <p class="group-footer">${ICON.lock.replace('<svg', '<svg class="inline-icon"')} Photos, numbers and names go straight from the phone to this computer over the network, encrypted. They never pass through any server. The phone and computer need to be on the same Wi-Fi. The link ends when you close this page or disconnect.</p>
   </div>`, () => { pairSheetUpdate = null; }, 'sheet sheet-wide');
   pairSheetUpdate = () => {
     const st = $('[data-state]', d);
     if (!pair.sid) { d.close(); return; }
     const target = current ? `Photos will go to <strong>${esc(current.studentName || 'this new return')}</strong>.` : 'Open a return to receive photos.';
-    st.className = 'pair-state' + (phoneOnline() ? ' ok' : '');
-    st.innerHTML = phoneOnline() ? `${ICON.check}<span><strong>Phone connected.</strong> ${target}</span>` : `<span class="spin dark" aria-hidden="true"></span><span>Waiting for the phone… ${target}</span>`;
+    st.className = 'pair-state' + (phoneOnline() ? ' ok' : pair.slow ? ' warn' : '');
+    st.innerHTML = phoneOnline()
+      ? `${ICON.check}<span><strong>Phone connected.</strong> ${target}</span>`
+      : pair.slow
+        ? `${ICON.alert}<span><strong>The phone can’t reach this computer.</strong> Check both are on the same Wi-Fi. Some school and guest Wi-Fi networks block devices from talking to each other.</span>`
+        : `<span class="spin dark" aria-hidden="true"></span><span>Waiting for the phone… ${target}</span>`;
   };
   pairSheetUpdate();
   $('[data-done]', d).onclick = () => d.close();
@@ -1105,19 +1194,83 @@ async function openPairSheet() {
 }
 
 /* --- Phone side: the page the QR code opens --- */
-const cam = { es: null, timer: 0, meta: undefined, sid: null, vals: {}, pending: {} };
+const cam = { slow: false, slowTimer: 0, setMeta: null, es: [], timer: 0, meta: undefined, sid: null, key: null, vals: {}, pending: {}, rtc: null, dc: null, offerId: '', acks: new Map(), tries: 0, retry: 0 };
 function stopPhoneCamera() {
-  cam.es?.close();
+  cam.es.forEach(es => es.close());
   clearInterval(cam.timer);
+  clearTimeout(cam.retry);
   document.removeEventListener('visibilitychange', camPing);
   Object.values(cam.pending).forEach(clearTimeout);
-  Object.assign(cam, { es: null, timer: 0, meta: undefined, sid: null, vals: {}, pending: {} });
+  try { cam.dc?.close(); cam.rtc?.close(); } catch { /* ignore */ }
+  cam.acks.clear();
+  clearTimeout(cam.slowTimer);
+  Object.assign(cam, { slow: false, slowTimer: 0, setMeta: null, es: [], timer: 0, meta: undefined, sid: null, key: null, vals: {}, pending: {}, rtc: null, dc: null, offerId: '', tries: 0, retry: 0 });
 }
 function camPing() {
-  if (cam.sid && document.visibilityState === 'visible') pairSend(cam.sid, '/phone', 'PUT', { t: SERVER_TIME }).catch(() => {});
+  if (!cam.sid || document.visibilityState !== 'visible') return;
+  if (cam.dc?.readyState === 'open') channelSend(cam.dc, { type: 'ping' }).catch(() => {});
+}
+function camLinkState() {
+  const el = $('[data-cam-link]');
+  if (!el) return;
+  const direct = cam.dc?.readyState === 'open';
+  el.className = 'cam-link' + (direct ? ' direct' : '');
+  el.innerHTML = direct ? `${ICON.lock}<span>Direct, private connection to the computer</span>` : '';
+  if (!direct) cam.setMeta?.(cam.meta === null ? null : undefined);
 }
 
-function renderPhoneCamera(sid) {
+/* Ask the computer for a direct connection. If it can't be made, the locked backup is used. */
+async function startDirect() {
+  const sid = cam.sid;
+  if (!window.RTCPeerConnection || !sid || cam.tries >= 3) return;
+  cam.tries++;
+  try { cam.dc?.close(); cam.rtc?.close(); } catch { /* ignore */ }
+  const rtc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const dc = rtc.createDataChannel('returns', { ordered: true });
+  cam.rtc = rtc; cam.dc = dc;
+  dc.onopen = () => { cam.tries = 0; cam.slow = false; channelSend(dc, { type: 'hello' }).catch(() => {}); camLinkState(); };
+  dc.onclose = () => {
+    if (cam.dc !== dc) return;
+    cam.dc = null; camLinkState();
+    for (const [, a] of cam.acks) a.fail(new Error('Direct connection closed'));
+    clearTimeout(cam.retry);
+    if (cam.sid === sid) cam.retry = setTimeout(startDirect, 3000);
+  };
+  dc.onmessage = channelReceiver(m => {
+    if (m?.type === 'ack') cam.acks.get(m.id)?.ok();
+    else if (m?.type === 'meta') cam.setMeta?.(m.meta);
+  });
+  try {
+    await rtc.setLocalDescription(await rtc.createOffer());
+    await iceDone(rtc);
+    if (cam.rtc !== rtc) return;
+    cam.offerId = randomB64(9);
+    await pairSend(sid, '/rtc/offer', 'PUT', { e: await seal(cam.key, { id: cam.offerId, sdp: rtc.localDescription.toJSON() }), t: SERVER_TIME });
+  } catch (e) { console.warn('Direct connection not possible', e); }
+}
+async function onAnswer(sealed) {
+  if (!sealed?.e || !cam.rtc || cam.rtc.signalingState !== 'have-local-offer') return;
+  try {
+    const a = await unseal(cam.key, sealed.e);
+    if (a?.id === cam.offerId) await cam.rtc.setRemoteDescription(a.sdp);
+  } catch (e) { console.warn(e); }
+}
+
+/* Send one photo or number to the computer over the direct link, and wait for its receipt. */
+async function phoneSend(msg) {
+  const dc = cam.dc;
+  if (dc?.readyState !== 'open') throw new Error('Not connected');
+  msg.id = randomB64(12);
+  try {
+    await new Promise((ok, fail) => {
+      const t = setTimeout(() => fail(new Error('No reply from the computer')), 30000);
+      cam.acks.set(msg.id, { ok: () => { clearTimeout(t); ok(); }, fail: e => { clearTimeout(t); fail(e); } });
+      channelSend(dc, msg).catch(e => { clearTimeout(t); fail(e); });
+    });
+  } finally { cam.acks.delete(msg.id); }
+}
+
+async function renderPhoneCamera(sid, keyStr) {
   stopPhoneCamera();
   revokeAll();
   cam.sid = sid;
@@ -1131,6 +1284,7 @@ function renderPhoneCamera(sid) {
         <div class="cam-label">Sending to the computer</div>
         <div class="tag-name" data-cam-name>Connecting…</div>
         <div class="tag-ids" data-cam-ids></div>
+        <div class="cam-link" data-cam-link></div>
       </section>
       <div class="cam-actions">
         <label class="btn btn-prominent btn-block cam-btn" data-cam-btn>${ICON.camera}Take Photo<input type="file" accept="image/*" capture="environment" data-cam-input class="vh" disabled></label>
@@ -1149,9 +1303,21 @@ function renderPhoneCamera(sid) {
       <p class="group-footer" data-cam-note>Keep this page open. Photos and numbers go to whichever return is open on the computer.</p>
       <section data-sent-wrap hidden><h2 class="group-header">Sent</h2><div class="group"><div class="photo-grid" data-sent></div></div></section>
     </main>`;
+  if (!keyStr) {
+    $('[data-cam-name]').textContent = 'Old link';
+    $('[data-cam-ids]').textContent = 'This link is from an older version. Scan the code on the computer again.';
+    return;
+  }
+  try { cam.key = await importPairKey(keyStr); } catch {
+    $('[data-cam-name]').textContent = 'Can’t open this link';
+    $('[data-cam-ids]').textContent = 'This browser can’t do private connections. Try Safari or Chrome, and make sure the link starts with https.';
+    return;
+  }
+  if (cam.sid !== sid) return;
+  camLinkState();
   const setMeta = meta => {
     cam.meta = meta;
-    const ready = !!meta?.rid;
+    const ready = !!meta?.rid && cam.dc?.readyState === 'open';
     $$('[data-cam-input], [data-cam-fields] input, [data-cam-fields] button').forEach(i => { i.disabled = !ready; });
     // Show the return's current numbers, unless they're being typed on the phone right now.
     for (const f of ['serial', 'asset']) {
@@ -1159,21 +1325,23 @@ function renderPhoneCamera(sid) {
       if (input && document.activeElement !== input && !cam.pending[f]) { input.value = ready ? meta[f] || '' : ''; cam.vals[f] = input.value; }
     }
     $$('[data-cam-btn]').forEach(b => b.classList.toggle('is-disabled', !ready));
-    $('[data-cam-name]').textContent = meta === null ? 'Link ended' : ready ? meta.name : 'No return open';
-    $('[data-cam-ids]').textContent = meta === null ? 'Scan the code on the computer again.' : ready ? meta.ids || '' : 'Open a return on the computer to send photos to it.';
+    const linked = cam.dc?.readyState === 'open';
+    $('[data-cam-name]').textContent = meta === null ? 'Not connected' : !linked ? 'Connecting…' : ready ? meta.name : 'No return open';
+    $('[data-cam-ids]').textContent = meta === null ? 'The computer page was closed or disconnected. Scan its code again.'
+      : !linked ? (cam.slow ? 'Can’t reach the computer. Check the phone is on the same Wi-Fi as the computer. Some school and guest Wi-Fi networks block this.' : 'Finding the computer on the Wi-Fi…')
+      : ready ? meta.ids || '' : 'Open a return on the computer to send photos to it.';
   };
-  const es = new EventSource(pairURL(sid, '/meta'));
-  cam.es = es;
-  const onEvent = e => {
-    for (const u of streamUpdates(e)) {
-      if (!u.path.length) setMeta(u.value);
-      else if (cam.meta) setMeta({ ...cam.meta, [u.path[0]]: u.value });
-    }
-  };
-  es.addEventListener('put', onEvent);
-  es.addEventListener('patch', onEvent);
-  es.addEventListener('cancel', () => setMeta(null));
-  es.onerror = () => { if (cam.meta === undefined) $('[data-cam-ids]').textContent = 'Can’t reach the computer yet. Check the phone has internet.'; };
+  cam.setMeta = setMeta;
+  // Firebase only tells the phone that the computer is there. Then they connect directly.
+  let pcHere = false;
+  cam.es.push(listen(pairURL(sid, '/pc'), (path, value) => {
+    if (path.length) return;
+    if (!value) { pcHere = false; setMeta(null); return; }
+    if (!pcHere || cam.dc?.readyState !== 'open') { pcHere = true; cam.tries = 0; setMeta(undefined); startDirect(); } // (re)connect when the computer (re)appears
+  }, () => setMeta(null)));
+  clearTimeout(cam.slowTimer);
+  cam.slowTimer = setTimeout(() => { if (cam.sid === sid && cam.dc?.readyState !== 'open') { cam.slow = true; setMeta(cam.meta); } }, 15000);
+  cam.es.push(listen(pairURL(sid, '/rtc/answer'), (path, value) => { if (!path.length && value) onAnswer(value); }));
   camPing();
   cam.timer = setInterval(camPing, 20000);
   document.addEventListener('visibilitychange', camPing);
@@ -1197,23 +1365,23 @@ function remoteFieldSet(f, v, now) {
   clearTimeout(cam.pending[f]);
   const send = async () => {
     cam.pending[f] = 0;
-    const sid = cam.sid, rid = cam.meta?.rid, note = $('[data-cam-sent]');
-    if (!sid || !rid) return;
+    const rid = cam.meta?.rid, note = $('[data-cam-sent]');
+    if (!cam.sid || !rid) return;
     try {
-      await pairSend(sid, '/fields/' + f, 'PUT', { v, rid, t: SERVER_TIME });
+      await phoneSend({ type: 'field', f, v, rid });
       if (note) note.innerHTML = `${ICON.check.replace('<svg', '<svg class="inline-icon sent-tick"')} ${f === 'asset' ? 'Asset number' : 'Serial number'} sent to the computer.`;
       if (now) toast(`${f === 'asset' ? 'Asset number' : 'Serial number'} sent to the computer`);
     } catch (e) {
       console.error(e);
-      toast('Couldn’t send. Check the phone’s internet and try again.');
+      toast('Couldn’t send. Check the phone is still connected to the computer.');
     }
   };
   if (now) send(); else cam.pending[f] = setTimeout(send, 1200);
 }
 
 async function sendFromPhone(files) {
-  const sid = cam.sid, rid = cam.meta?.rid;
-  if (!sid || !rid || !files.length) return;
+  const rid = cam.meta?.rid;
+  if (!cam.sid || !rid || !files.length) return;
   $('[data-sent-wrap]').hidden = false;
   for (const f of files) {
     const el = document.createElement('div');
@@ -1223,14 +1391,14 @@ async function sendFromPhone(files) {
     try {
       const { blob } = await compressImage(f, 1600, 0.8);
       el.insertAdjacentHTML('afterbegin', `<img src="${objURL(blob)}" alt="">`);
-      await pairSend(sid, '/photos', 'POST', { data: await blobToDataURL(blob), rid, caption: '', t: SERVER_TIME });
+      await phoneSend({ type: 'photo', data: await blobToDataURL(blob), rid, caption: '' });
       el.className = 'thumb sent';
       el.querySelector('.thumb-state').innerHTML = ICON.check;
     } catch (e) {
       console.error(e);
       el.className = 'thumb failed';
       el.querySelector('.thumb-state').innerHTML = ICON.alert;
-      toast('Couldn’t send that photo. Check the phone’s internet and try again.');
+      toast('Couldn’t send that photo. Check the phone is still connected to the computer.');
     }
   }
 }
@@ -1240,6 +1408,135 @@ app.addEventListener('change', e => {
   e.target.value = '';
   sendFromPhone(files);
 });
+
+/* Pen tablet signing. A screenless tablet like an XP-Pen covers the whole screen, so a small box is
+   hard to hit. Here the page goes full screen and the whole screen (so the whole tablet) becomes the
+   signing area: every pen stroke, wherever it lands, is drawn shrunk into the box in the middle.
+   The box has the same shape as the screen, so the signature isn't stretched. */
+function openPenSignature() {
+  const r = current;
+  const d = sheet(`<div class="pen-full">
+    <div class="pen-bar">
+      <button class="pen-btn" data-cancel>Cancel</button>
+      <div class="pen-status" data-pen-status role="status">${ICON.tablet}<span><strong>Waiting for the pen.</strong> Sign anywhere on the tablet. It all goes into the box.</span></div>
+      <button class="pen-btn" data-clear>Clear</button>
+      <button class="pen-btn strong" data-save>Done</button>
+    </div>
+    <div class="pen-stage">
+      <p class="agreement">${AGREEMENT}</p>
+      <div class="pen-box"><canvas role="img" aria-label="Signature box. Sign anywhere on the pen tablet."></canvas>
+        <span class="sig-line">Sign above the line</span><i class="pen-dot" hidden></i></div>
+    </div>
+  </div>`, null, 'pen-sheet');
+  const c = $('canvas', d), ctx = c.getContext('2d'), box = $('.pen-box', d), dot = $('.pen-dot', d);
+  // Strokes are kept as fractions of the box (-0.5 to 0.5), so they redraw correctly at any size.
+  let drawing = false, strokes = [], padW = 0, padH = 0, sawPen = false, sawMouse = false;
+  const fit = () => box.style.setProperty('--ar', String(window.innerWidth / Math.max(1, window.innerHeight)));
+  const line = (a, b) => {
+    ctx.lineWidth = (a.w + b.w) / 2;
+    ctx.beginPath();
+    ctx.moveTo((a.x + 0.5) * padW, (a.y + 0.5) * padH);
+    ctx.lineTo((b.x + 0.5) * padW, (b.y + 0.5) * padH);
+    ctx.stroke();
+  };
+  const paint = () => {
+    const rect = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    if (!rect.width || !rect.height) return;
+    padW = rect.width; padH = rect.height;
+    c.width = Math.round(rect.width * dpr); c.height = Math.round(rect.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, padW, padH);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+    for (const st of strokes) {
+      if (st.length === 1) line(st[0], { ...st[0], x: st[0].x + 0.0005 });
+      for (let i = 1; i < st.length; i++) line(st[i - 1], st[i]);
+    }
+  };
+  const relayout = () => { fit(); requestAnimationFrame(paint); };
+  // The whole window maps onto the box.
+  const pt = e => ({ x: e.clientX / window.innerWidth - 0.5, y: e.clientY / window.innerHeight - 0.5, w: penWidth(e) });
+  const status = $('[data-pen-status]', d);
+  const setStatus = () => {
+    if (sawPen) { status.className = 'pen-status ok'; status.lastElementChild.innerHTML = '<strong>Pen connected.</strong> Sign anywhere on the tablet. Press harder for a thicker line.'; }
+    else if (sawMouse) { status.className = 'pen-status warn'; status.lastElementChild.innerHTML = '<strong>Drawing like a mouse.</strong> If pressing harder doesn’t thicken the line, turn on <strong>Windows Ink</strong> in the XP-Pen app.'; }
+  };
+  const showDot = e => {
+    const q = pt(e);
+    dot.hidden = false;
+    dot.style.transform = `translate(${(q.x + 0.5) * padW}px, ${(q.y + 0.5) * padH}px)`;
+  };
+  const onDown = e => {
+    if (e.target.closest('button') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.pointerType === 'pen') sawPen = true; else if (e.pointerType === 'mouse') sawMouse = true;
+    setStatus();
+    drawing = true; e.preventDefault();
+    strokes.push([pt(e)]);
+    line(strokes[strokes.length - 1][0], { ...strokes[strokes.length - 1][0], x: strokes[strokes.length - 1][0].x + 0.0005 });
+    try { d.setPointerCapture(e.pointerId); } catch { /* keep drawing even if capture isn't allowed */ }
+  };
+  const onMove = e => {
+    if (e.pointerType === 'pen') { if (!sawPen) { sawPen = true; setStatus(); } showDot(e); }
+    if (!drawing) return;
+    const st = strokes[strokes.length - 1], evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of evs.length ? evs : [e]) {
+      const q = pt(ev), prev = st[st.length - 1];
+      q.w = prev.w * 0.6 + q.w * 0.4; // smooth sudden pressure jumps
+      st.push(q); line(prev, q);
+    }
+  };
+  const onUp = () => { drawing = false; };
+  d.addEventListener('pointerdown', onDown);
+  d.addEventListener('pointermove', onMove);
+  d.addEventListener('pointerup', onUp);
+  d.addEventListener('pointercancel', onUp);
+  d.addEventListener('pointerleave', () => { dot.hidden = true; });
+  // Full screen makes the browser window the same size as the screen the tablet is mapped to.
+  let wentFull = false;
+  const root = document.documentElement;
+  if (root.requestFullscreen && !document.fullscreenElement) {
+    root.requestFullscreen({ navigationUI: 'hide' }).then(() => { wentFull = true; }).catch(() => {});
+  }
+  const ro = new ResizeObserver(() => requestAnimationFrame(paint));
+  ro.observe(c);
+  window.addEventListener('resize', relayout);
+  d.addEventListener('close', () => {
+    ro.disconnect();
+    window.removeEventListener('resize', relayout);
+    if (wentFull && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  });
+  relayout();
+  $('[data-clear]', d).onclick = () => { strokes = []; paint(); };
+  $('[data-cancel]', d).onclick = () => d.close();
+  $('[data-save]', d).onclick = async () => {
+    if (strokes.length) {
+      r.signature = cropSignature(c);
+      r.signedAt = new Date().toISOString();
+      if (current === r) { await saveNow(); renderReport(); }
+      toast('Signature saved');
+    }
+    d.close();
+  };
+}
+
+/* Trim the empty space around a signature, so it fills the line on the PDF. */
+function cropSignature(c) {
+  const x = c.getContext('2d'), { width: W, height: H } = c;
+  const px = x.getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) {
+    const k = (y * W + i) * 4;
+    if (px[k] < 200) { if (i < x0) x0 = i; if (i > x1) x1 = i; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) return c.toDataURL('image/png');
+  const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.06) + 8;
+  x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+  const out = document.createElement('canvas');
+  out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+  const o = out.getContext('2d');
+  o.fillStyle = '#fff'; o.fillRect(0, 0, out.width, out.height);
+  o.drawImage(c, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+  return out.toDataURL('image/png');
+}
 
 /* ---------- Text reading (OCR). Downloads once, then works offline. ---------- */
 const scripts = {};
@@ -2208,9 +2505,11 @@ async function buildPdf(r) {
   y += agree.length * 4.4 + 4;
   if (r.signature) {
     const img = await new Promise(res => { const i = new Image(); i.onload = () => res(i); i.src = r.signature; });
-    const h = 22, w = Math.min(90, h * img.naturalWidth / img.naturalHeight);
-    doc.addImage(r.signature, 'PNG', M, y, w, h);
-    y += h;
+    const ar = img.naturalWidth / img.naturalHeight;
+    let h = 22, w = h * ar;
+    if (w > 90) { w = 90; h = w / ar; }
+    doc.addImage(r.signature, 'PNG', M, y + 22 - h, w, h);
+    y += 22;
   } else {
     y += 16;
   }
