@@ -4,22 +4,22 @@
     ".write": false,
     "pair": {
       "$link": {
-        ".read": "$link.length >= 24",
-        ".write": "$link.length >= 24",
+        ".read": "$link.length == 24",
+        ".write": "$link.length == 24",
         "meta": {
-          ".validate": "newData.hasChild('t')"
+          ".validate": "newData.hasChildren(['e', 't']) && newData.child('e').isString() && newData.child('e').val().length < 20000"
         },
         "phone": {
           ".validate": "newData.hasChild('t')"
         },
-        "photos": {
-          "$photo": {
-            ".validate": "newData.hasChildren(['data', 'rid']) && newData.child('data').isString() && newData.child('data').val().beginsWith('data:image/') && newData.child('data').val().length < 4000000"
+        "msgs": {
+          "$msg": {
+            ".validate": "newData.hasChildren(['e', 't']) && newData.child('e').isString() && newData.child('e').val().length < 6000000"
           }
         },
-        "fields": {
-          "$field": {
-            ".validate": "($field == 'serial' || $field == 'asset') && newData.hasChildren(['v', 'rid']) && newData.child('v').isString() && newData.child('v').val().length <= 40"
+        "rtc": {
+          "$step": {
+            ".validate": "($step == 'offer' || $step == 'answer') && newData.hasChildren(['e', 't']) && newData.child('e').isString() && newData.child('e').val().length < 60000"
           }
         },
         "$other": {

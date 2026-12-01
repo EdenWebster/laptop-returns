@@ -664,3 +664,7 @@ dialog.pen-sheet::backdrop { background: var(--bg); }
 .pen-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .pen-box .sig-line { bottom: 18%; }
 .pen-dot { position: absolute; left: -5px; top: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent-bg); opacity: .55; pointer-events: none; }
+.cam-link { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: .8rem; color: var(--label3); }
+.cam-link:empty { display: none; }
+.cam-link svg { width: 14px; height: 14px; }
+.cam-link.direct { color: var(--good); }
